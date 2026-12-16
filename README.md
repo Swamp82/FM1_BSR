@@ -1,5 +1,7 @@
 # FM1_BSR — M-VAVE FM-1 Black Screen Rescue
 
+[![Sponsor](https://img.shields.io/badge/Sponsor-%E2%9D%A4-db61a2?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/Swamp82)
+
 Bring a completely dead (black screen, no USB) **M-VAVE FM-1** back to life with a
 **Raspberry Pi Pico** and three wires, from a Windows PC. No soldering inside the FM-1, no
 opening the case.
@@ -72,6 +74,12 @@ winget install JRSoftware.InnoSetup
 ```
 
 Or run the app directly: `python app\fm1_unbrick_app.pyw`.
+
+## ❤ Support
+
+FM-1 Unbrick is free and stays free. If it saved your FM-1 (or your weekend), you can
+[**sponsor me on GitHub**](https://github.com/sponsors/Swamp82): it buys
+test hardware and keeps the app updated. Thank you!
 
 ## Credits
 
