@@ -3,8 +3,18 @@
 [![Sponsor](https://img.shields.io/badge/Sponsor-%E2%9D%A4-db61a2?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/Swamp82)
 
 Bring a completely dead (black screen, no USB) **M-VAVE FM-1** back to life with a
-**Raspberry Pi Pico** and three wires, from a Windows PC. No soldering inside the FM-1, no
-opening the case.
+**Raspberry Pi Pico** (or another RP2040 board) and three wires, from a Windows PC. No
+soldering inside the FM-1, no opening the case.
+
+**Why this app?** The rescue method exists thanks to great reverse-engineering work (see
+[Credits](#credits)), but doing it by hand means several repos, Python, command lines,
+firmware and loader files, COM ports and timing tricks. FM-1 Unbrick puts all of it in one
+window with one button per step: no Python, no command line.
+
+> **Is this for you?** Use it when the FM-1 is **completely dead**: black screen and no USB
+> device at all. If it still boots, shows up over USB, or reaches m-bootloader (hold PLAY at
+> power-on) or Download Mode (hold REC), try those routes first: see the
+> [r/MVaveFM1 recovery guide](https://www.reddit.com/r/MVaveFM1/comments/1xzt2xq/read_this_before_flashing_custom_firmware_or_if/).
 
 ## ⬇ Download
 
@@ -19,11 +29,12 @@ All versions: [Releases](https://github.com/Swamp82/FM1_BSR/releases)
 
 ## What you need
 
-- A Raspberry Pi Pico (RP2040) and a micro-USB cable to your PC
+- An **RP2040** board and a USB cable to your PC: Raspberry Pi Pico / Pico W (about $4),
+  Seeed XIAO RP2040 or Waveshare RP2040-Zero. **Not** a Pico 2 (RP2350)
 - A USB-C cable you can cut open (or a USB-C breakout / pigtail)
 - The FM-1 with a **charged battery** — it runs on its own battery during the rescue
 
-## Wiring
+## Wiring (Raspberry Pi Pico)
 
 ![Wiring: FM-1 USB-C D+ to Pico pin 1, D- to pin 2, GND to pin 3, 5 V not connected](docs/wiring.png)
 
@@ -54,8 +65,9 @@ The RP2350 can't run the Transporter firmware; the app refuses it when you try t
 
 0. **Prepare** (first time, needs internet): downloads the official V15 firmware and
    JieLi's loader, checks their fingerprints and builds the Pico firmware.
-1. **Flash the Pico**: hold BOOTSEL while plugging the Pico in, click the button.
-2. **Wire it** as above, FM-1 switched **off**.
+1. **Flash the board**: pick your board in the app, hold its BOOT/BOOTSEL button while
+   plugging it in (a drive `RPI-RP2` appears), click the button. Only needed once.
+2. **Wire it** as the app's picture shows for your board, FM-1 switched **off**.
 3. **Connect FM-1**: click, *then* switch the FM-1 on. It should report chip key `980F`.
    No answer? Switch the FM-1 off and on again while it waits.
 4. **Back up**: reads the whole 1 MB flash twice and checks both reads match. Keep it.
@@ -69,13 +81,22 @@ Backups and logs are saved in `Documents\FM-1 Unbrick`.
 
 A step-by-step illustrated guide is in [docs/guide.html](docs/guide.html).
 
+## Don't brick it again
+
+- Install **m-bootloader** before trying custom firmware: it gives you a recovery menu.
+- Update **on a full battery**, keep the installer tab in the foreground, don't let the PC
+  sleep, and **don't close the tab mid-upload** (that's how this project started 😅).
+- Make a backup first.
+
 ## Troubleshooting
 
 | Symptom | Fix |
 |---|---|
 | No answer at all | Charge the FM-1; check D+ → pin 1 and D- → pin 2 with a meter; switch the FM-1 off/on while *Connect* waits |
 | Stuck after it answered | Click **Re-key**, switch the FM-1 off and on, try *Connect* again |
-| "Reset" under *Other devices* in Device Manager | Harmless: an extra interface of the Pico firmware |
+| "Reset" under *Other devices* in Device Manager | Harmless: an extra interface of the board's firmware |
+| "Pico 2 / RP2350 not supported" | Use an RP2040 board (Pico, Pico W, XIAO RP2040, RP2040-Zero) |
+| "Already open" message | Only one app window at a time: two copies would fight over the board |
 | V16 refused | Expected: V16 doesn't fit the area this method can write. Restore V15, then update normally |
 
 ## Build from source
@@ -83,7 +104,7 @@ A step-by-step illustrated guide is in [docs/guide.html](docs/guide.html).
 ```powershell
 pip install pyserial pyinstaller
 winget install JRSoftware.InnoSetup
-.\build.ps1 -Version 1.0.0     # -> dist\FM1-Unbrick-Setup.exe
+.\build.ps1 -Version 1.1.0     # -> dist\FM1-Unbrick-Setup.exe
 ```
 
 Or run the app directly: `python app\fm1_unbrick_app.pyw`.
