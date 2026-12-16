@@ -705,6 +705,25 @@ def ensure_uboot(t: Transporter, st: dict, timeout=20.0) -> dict:
     if st.get("uboot") == "1":
         return st
     if st.get("v15") != "1":
+        # FM1_BSR patch: the status reply can arrive right at the ACK, before the
+        # ~6 s PULSE and the hand-off to the USB host have finished. Keep asking
+        # for up to `timeout` s before giving up.
+        log.info("FM-1 answered; waiting up to 45 s for the hand-off to UBOOT ...")
+        deadline = time.monotonic() + 45.0
+        while time.monotonic() < deadline:
+            time.sleep(1.0)
+            try:
+                st = t.status()
+            except Exception as e:  # noqa: BLE001
+                log.debug("status during hand-off: %s", e)
+                continue
+            log.debug("status %s", st)
+            if st.get("uboot") == "1":
+                log.info("FM-1 is in UBOOT")
+                return st
+            if st.get("v15") == "1":
+                break
+    if st.get("v15") != "1":
         if _drain is not None and _drain.released:
             raise fu.UnbrickError(DROPPED_UBOOT)
         raise fu.UnbrickError("the Transporter reports no UBOOT and no stock V15. Power-cycle "

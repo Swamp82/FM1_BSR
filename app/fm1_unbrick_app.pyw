@@ -15,10 +15,16 @@ if len(sys.argv) > 1 and sys.argv[1] == "--tool":
     # The installed .exe runs the recovery tool in-process when called with --tool.
     import io
     from pathlib import Path
-    if sys.stdout is None:
+    # Always UTF-8 (the app reads it as UTF-8); never crash on odd characters.
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:  # noqa: BLE001  (None in a windowed build, or not reconfigurable)
         sys.stdout = io.TextIOWrapper(os.fdopen(1, "wb", 0), encoding="utf-8",
-                                      line_buffering=True, write_through=True)
-    if sys.stderr is None:
+                                      errors="replace", line_buffering=True,
+                                      write_through=True)
+    try:
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:  # noqa: BLE001
         sys.stderr = sys.stdout
     if not getattr(sys, "frozen", False):
         sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "vendor"
@@ -515,5 +521,22 @@ class App(tk.Tk):
                  wait=180)
 
 
+def single_instance():
+    """True if this is the only FM-1 Unbrick window (two would fight over the Pico)."""
+    try:
+        import ctypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        single_instance.handle = k32.CreateMutexW(None, False, "Local\\FM1UnbrickApp")
+        return ctypes.get_last_error() != 183  # ERROR_ALREADY_EXISTS
+    except Exception:  # noqa: BLE001
+        return True
+
+
 if __name__ == "__main__":
+    if not single_instance():
+        r = tk.Tk()
+        r.withdraw()
+        messagebox.showwarning("FM-1 Unbrick", "FM-1 Unbrick is already open.\n\n"
+                               "Use that window: two copies would fight over the Pico.")
+        sys.exit(0)
     App().mainloop()
