@@ -23,6 +23,8 @@ All versions: [Releases](https://github.com/Swamp82/FM1_BSR/releases)
 
 ## Wiring
 
+![Wiring: FM-1 USB-C D+ to Pico pin 1, D- to pin 2, GND to pin 3, 5 V not connected](docs/wiring.png)
+
 | Pico pin | Pico GPIO | FM-1 USB-C | Usual wire colour |
 |---|---|---|---|
 | **1** | GP0 | **D+** (A6) | green |

@@ -240,35 +240,53 @@ class App(tk.Tk):
         self.progress.grid(row=3, column=0, sticky="ew", pady=(6, 0))
 
     def draw_wiring(self, cv):
-        # Pico board
-        cv.create_rectangle(20, 30, 150, 230, fill="#2e7d4f", outline="#1d5234", width=2)
-        cv.create_rectangle(62, 14, 108, 34, fill="#bfbfbf", outline="#777")
-        cv.create_text(85, 130, text="Raspberry\nPi Pico", fill="white",
-                       font=("Segoe UI", 10, "bold"), justify="center")
-        pins = [(1, "GP0", GREEN, "D+"), (2, "GP1", WHITE, "D-"), (3, "GND", BLACK, "GND")]
-        for i in range(10):
-            y = 50 + i * 18
-            cv.create_oval(24, y - 4, 32, y + 4, fill="#d9c27a", outline="")
-        # USB-C plug
-        cv.create_rectangle(330, 70, 410, 190, fill="#3a3a3a", outline="#111")
-        cv.create_text(370, 220, text="to FM-1 USB-C", fill=FG, font=("Segoe UI", 9),
-                       justify="center")
-        for i, (pin, gp, col, sig) in enumerate(pins):
-            y = 50 + i * 18
-            cv.create_oval(23, y - 5, 33, y + 5, fill="#ffd54a", outline="#a07800")
-            cv.create_text(40, y, text="%d %s" % (pin, gp), anchor="w", fill="white",
+        """Straight, separate wires: FM-1 USB-C contacts (left) -> Pico pins 1-3 (right).
+        The Pico is drawn from the top, USB up, so pin 1 is its top-left pin."""
+        F = ("Segoe UI", 9, "bold")
+        f = ("Segoe UI", 8)
+        # --- USB-C side (left)
+        cv.create_text(70, 18, text="FM-1 USB-C cable", fill=FG, font=F)
+        cv.create_rectangle(20, 34, 120, 200, fill="#2b2b2b", outline="#111", width=2)
+        # --- Pico (right), USB at the top
+        cv.create_rectangle(290, 30, 420, 240, fill="#2e7d4f", outline="#1d5234", width=2)
+        cv.create_rectangle(333, 14, 377, 32, fill="#bfbfbf", outline="#777")
+        cv.create_text(355, 8, text="USB to PC", fill=MUTED, font=f)
+        cv.create_text(372, 200, text="Raspberry\nPi Pico\n(top view)", fill="white",
+                       font=("Segoe UI", 9, "bold"), justify="center")
+        for i in range(10):          # left and right pin rows
+            for x in (298, 412):
+                y = 52 + i * 18
+                cv.create_oval(x - 4, y - 4, x + 4, y + 4, fill="#d9c27a", outline="")
+        rows = [  # (y, signal, contact, colour, outline, pin, gpio)
+            (52, "D+", "A6", GREEN, GREEN, 1, "GP0"),
+            (70, "D-", "A7", "#f2f2f2", "#777777", 2, "GP1"),
+            (88, "GND", "", BLACK, BLACK, 3, "GND"),
+        ]
+        names = {GREEN: "green", "#f2f2f2": "white", BLACK: "black"}
+        for y0, sig, contact, col, edge, pin, gp in rows:
+            yc = 60 + (pin - 1) * 40          # wire height at the cable end
+            # contact label inside the cable block
+            cv.create_text(30, yc, text="%s %s" % (sig, contact), anchor="w", fill="white",
+                           font=F)
+            # wire: cable -> bend -> pin (a separate bend column per wire, no overlaps)
+            bx = 214 + (pin - 1) * 18
+            pts = (120, yc, bx, yc, bx, y0, 298, y0)
+            cv.create_line(*pts, fill=edge, width=7, joinstyle="round")
+            cv.create_line(*pts, fill=col, width=4, joinstyle="round")
+            cv.create_text(126, yc - 11, text="%s  (%s)" % (sig, names[col]), anchor="w",
+                           fill=FG, font=F)
+            # pin marker + label on the board
+            cv.create_oval(292, y0 - 6, 304, y0 + 6, fill="#ffd54a", outline="#a07800", width=2)
+            cv.create_text(308, y0, text="pin %d  %s" % (pin, gp), anchor="w", fill="white",
                            font=("Segoe UI", 8, "bold"))
-            ty = 95 + i * 30
-            cv.create_line(150, y, 240, y, 240, ty, 330, ty, fill=col if col != WHITE else "#9a9a9a",
-                           width=4)
-            cv.create_text(250, ty - 10, text=sig, anchor="w", fill=FG,
-                           font=("Segoe UI", 9, "bold"))
-        # red wire taped
-        cv.create_line(330, 180, 270, 180, fill=RED, width=4)
-        cv.create_rectangle(256, 172, 272, 188, fill="#e0d6a8", outline="#a59a6a")
-        cv.create_text(240, 180, text="5V: tape off", anchor="e", fill=RED,
-                       font=("Segoe UI", 9, "bold"))
-
+        # 5 V: not connected
+        cv.create_text(30, 180, text="5V VBUS", anchor="w", fill="#ff9b9b", font=F)
+        cv.create_line(120, 180, 170, 180, fill=RED, width=4)
+        cv.create_rectangle(168, 172, 184, 188, fill="#e0d6a8", outline="#a59a6a")
+        cv.create_text(190, 174, text="NOT connected", anchor="w", fill=RED, font=F)
+        cv.create_text(190, 190, text="(tape it off)", anchor="w", fill=RED, font=f)
+        cv.create_text(155, 232, text="Only this way round works: D+ -> pin 1, D- -> pin 2",
+                       fill=FG, font=f)
     # --------------------------------------------------------------- helpers
     def newest_dump(self):
         if not BACKUPS.exists():
@@ -305,8 +323,7 @@ class App(tk.Tk):
 
     def preflight(self):
         ok = True
-        for p, what in ([] if FROZEN else [(TOOL, "the recovery tool")]) + [
-                (UF2, "the Pico firmware")]:
+        for p, what in ([] if FROZEN else [(TOOL, "the recovery tool")]):
             if not p.exists():
                 self.say("Missing %s: %s" % (what, p), "bad")
                 ok = False
