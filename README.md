@@ -37,6 +37,19 @@ All versions: [Releases](https://github.com/Swamp82/FM1_BSR/releases)
 Only this polarity works: D+ on pin 1, D- on pin 2. Pin 1 is the corner pin next to the
 Pico's USB connector.
 
+### Other boards
+
+Any **RP2040** board works: the app has a **Board** picker that redraws the wiring for it.
+
+| Board | Status | D+ (green) | D- (white) | GND (black) |
+|---|---|---|---|---|
+| Raspberry Pi Pico / Pico W | tested | pin 1 (GP0) | pin 2 (GP1) | pin 3 |
+| Seeed XIAO RP2040 | the original tool's board | D6 (GP0) | D7 (GP1) | GND (2nd pin, 5V side) |
+| Waveshare RP2040-Zero | should work, untested | GP0 | GP1 | GND (2nd pin, 5V side) |
+| Raspberry Pi **Pico 2** / any **RP2350** | ❌ not supported | | | |
+
+The RP2350 can't run the Transporter firmware; the app refuses it when you try to flash one.
+
 ## Steps (the app walks you through them)
 
 0. **Prepare** (first time, needs internet): downloads the official V15 firmware and

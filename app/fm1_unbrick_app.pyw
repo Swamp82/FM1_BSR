@@ -87,13 +87,14 @@ STEPS = [
      "Downloads the official V15 firmware (from Quixotic7/FM1Backups) and JieLi's loader "
      "(from kagaimiq/jl-uboot-tool), checks their fingerprints and builds the Pico firmware. "
      "Needs internet once."),
-    ("1  Flash the Pico",
-     "Unplug the Pico, hold BOOTSEL, plug it into this PC (a drive RPI-RP2 appears), "
-     "then click the button. Only needed once: the Pico keeps this firmware."),
+    ("1  Flash the board",
+     "Pick your board above the wiring picture. Unplug it, hold its BOOT/BOOTSEL button, "
+     "plug it into this PC (a drive RPI-RP2 appears), then click the button. Only needed "
+     "once: the board keeps this firmware. Any RP2040 board works - NOT a Pico 2 (RP2350)."),
     ("2  Wire it",
-     "FM-1 switched OFF. Pico pin 1 (GP0) -> D+ (green), pin 2 (GP1) -> D- (white), "
-     "pin 3 -> GND (black). Red 5 V wire: NOT connected, tape it off. "
-     "Charge the FM-1 battery first - it runs on its own battery."),
+     "FM-1 switched OFF. Wire it exactly as the picture shows for your board: GP0 -> D+ "
+     "(green), GP1 -> D- (white), GND -> GND (black). Red 5 V wire: NOT connected, tape it "
+     "off. Charge the FM-1 battery first - it runs on its own battery."),
     ("3  Connect the FM-1",
      "Click the button, THEN switch the FM-1 on. Wait for 'UBOOT READY' and chip key 980F. "
      "No answer? Switch the FM-1 off and on again while it waits."),
@@ -110,6 +111,61 @@ STEPS = [
      "Switch the FM-1 off, remove the three wires, switch it on. It should boot V15. "
      "Update to V16 later the normal way, on a full battery."),
 ]
+
+# Supported Transporter boards (any RP2040; NOT the RP2350 / Pico 2).
+# Coordinates are in the 430 x 268 wiring canvas; wires are hand-routed so they never cross.
+SIG = {  # signal: (cable label, wire colour, outline, colour name)
+    "D+": ("D+ A6", GREEN, GREEN, "green"),
+    "D-": ("D- A7", "#f2f2f2", "#777777", "white"),
+    "GND": ("GND", BLACK, BLACK, "black"),
+}
+CABLE_Y = (60, 100, 140, 180)
+BOARDS = {
+    "Raspberry Pi Pico / Pico W": dict(
+        status="Tested on real hardware.",
+        board=(290, 30, 420, 240), usb=(333, 14, 377, 32), usb_label=(328, 22),
+        name=(372, 200, "Raspberry\nPi Pico\n(top view)"),
+        left=[52 + 18 * i for i in range(10)], right=[52 + 18 * i for i in range(10)],
+        padx=(298, 412),
+        order=["D+", "D-", "GND"], vbus_text=True,
+        wires={  # signal: (points after the cable end, side, row, pad label)
+            "D+": ([214, 60, 214, 52], "L", 0, "pin 1  GP0"),
+            "D-": ([232, 100, 232, 70], "L", 1, "pin 2  GP1"),
+            "GND": ([250, 140, 250, 88], "L", 2, "pin 3  GND"),
+        },
+        note="Only this way round works: D+ -> pin 1, D- -> pin 2",
+        boot="Hold BOOTSEL while plugging the Pico in (a drive RPI-RP2 appears)."),
+    "Seeed XIAO RP2040": dict(
+        status="The board the original Unbricker tool was built and tested on.",
+        board=(280, 40, 400, 206), usb=(320, 28, 360, 42), usb_label=None,
+        name=(340, 130, "XIAO\nRP2040\n(top view)"),
+        left=[60 + 22 * i for i in range(7)], right=[60 + 22 * i for i in range(7)],
+        padx=(288, 392),
+        order=["GND", "D+", "D-"], vbus_text=False,
+        wires={
+            "GND": ([240, 60, 240, 12, 420, 12, 420, 82], "R", 1, "GND"),
+            "D+": ([215, 100, 215, 192], "L", 6, "D6"),
+            "D-": ([185, 140, 185, 226, 420, 226, 420, 192], "R", 6, "D7"),
+        },
+        note="D6 = GP0, D7 = GP1: the two pins farthest from the USB",
+        boot="Hold the B (BOOT) button while plugging the XIAO in (a drive RPI-RP2 appears)."),
+    "Waveshare RP2040-Zero": dict(
+        status="Same chip and firmware: should work, not tested yet. Check the labels on your "
+               "board.",
+        board=(280, 36, 400, 236), usb=(320, 24, 360, 38), usb_label=None,
+        name=(340, 150, "RP2040\nZero\n(top view)"),
+        left=[56 + 20 * i for i in range(9)], right=[56 + 20 * i for i in range(9)],
+        padx=(288, 392),
+        order=["D-", "D+", "GND"], vbus_text=True,
+        wires={
+            "D-": ([215, 60, 215, 8, 426, 8, 426, 76], "R", 1, "GP1"),
+            "D+": ([230, 100, 230, 16, 418, 16, 418, 56], "R", 0, "GP0"),
+            "GND": ([250, 140, 250, 76], "L", 1, "GND"),
+        },
+        note="GND: 2nd pin, 5V side. GP0/GP1: top pins, other side",
+        boot="Hold BOOT while plugging the RP2040-Zero in (a drive RPI-RP2 appears)."),
+}
+DEFAULT_BOARD = "Raspberry Pi Pico / Pico W"
 
 
 class App(tk.Tk):
@@ -165,14 +221,26 @@ class App(tk.Tk):
         # wiring drawing
         card = tk.Frame(left, bg=PANEL, highlightbackground="#ddd8cc", highlightthickness=1)
         card.pack(fill="x")
-        tk.Label(card, text="Wiring", bg=PANEL, fg=FG,
-                 font=("Segoe UI", 11, "bold")).pack(anchor="w", padx=10, pady=(8, 0))
-        f = max(1.0, float(self.tk.call("tk", "scaling")) / 1.3333)
-        cv = tk.Canvas(card, width=int(430 * f), height=int(268 * f), bg=PANEL,
-                       highlightthickness=0)
+        top = tk.Frame(card, bg=PANEL)
+        top.pack(fill="x", padx=10, pady=(8, 0))
+        tk.Label(top, text="Wiring", bg=PANEL, fg=FG,
+                 font=("Segoe UI", 11, "bold")).pack(side="left")
+        self.board_var = tk.StringVar(value=self.load_board())
+        cb = ttk.Combobox(top, textvariable=self.board_var, values=list(BOARDS),
+                          state="readonly", width=28)
+        cb.pack(side="right")
+        cb.bind("<<ComboboxSelected>>", lambda e: self.board_changed())
+        tk.Label(top, text="Board:", bg=PANEL, fg=MUTED,
+                 font=("Segoe UI", 9)).pack(side="right", padx=(0, 4))
+        self.board_status = tk.Label(card, text="", bg=PANEL, fg=MUTED, font=("Segoe UI", 9),
+                                     anchor="w", justify="left", wraplength=420)
+        self.board_status.pack(fill="x", padx=10)
+        self.cv_scale = max(1.0, float(self.tk.call("tk", "scaling")) / 1.3333)
+        f = self.cv_scale
+        self.cv = cv = tk.Canvas(card, width=int(430 * f), height=int(268 * f), bg=PANEL,
+                                 highlightthickness=0)
         cv.pack(padx=6, pady=6)
-        self.draw_wiring(cv)
-        cv.scale("all", 0, 0, f, f)
+        self.redraw_wiring()
 
         # steps
         outer = tk.Frame(left, bg=PANEL, highlightbackground="#ddd8cc", highlightthickness=1)
@@ -204,7 +272,7 @@ class App(tk.Tk):
         self.btns = {}
         for key, label, style, cmd in [
             ("prep", "0  Prepare", "TButton", self.do_prepare),
-            ("flash", "1  Flash the Pico", "TButton", self.do_flash),
+            ("flash", "1  Flash board", "TButton", self.do_flash),
             ("info", "3  Connect FM-1", "Go.TButton", self.do_info),
             ("dump", "4  Back up", "TButton", self.do_dump),
             ("dry", "5  Dry run", "TButton", self.do_dry),
@@ -247,54 +315,87 @@ class App(tk.Tk):
         self.progress = ttk.Progressbar(right, mode="determinate", maximum=100)
         self.progress.grid(row=3, column=0, sticky="ew", pady=(6, 0))
 
-    def draw_wiring(self, cv):
-        """Straight, separate wires: FM-1 USB-C contacts (left) -> Pico pins 1-3 (right).
-        The Pico is drawn from the top, USB up, so pin 1 is its top-left pin."""
+    def load_board(self):
+        try:
+            import json
+            b = json.loads((DATA / "settings.json").read_text()).get("board")
+            if b in BOARDS:
+                return b
+        except Exception:  # noqa: BLE001
+            pass
+        return DEFAULT_BOARD
+
+    def board_changed(self):
+        try:
+            import json
+            DATA.mkdir(parents=True, exist_ok=True)
+            (DATA / "settings.json").write_text(json.dumps({"board": self.board_var.get()}))
+        except Exception:  # noqa: BLE001
+            pass
+        self.redraw_wiring()
+
+    def redraw_wiring(self):
+        b = BOARDS.get(self.board_var.get(), BOARDS[DEFAULT_BOARD])
+        self.board_status.configure(text=b["status"])
+        self.cv.delete("all")
+        self.draw_wiring(self.cv, b)
+        self.cv.scale("all", 0, 0, self.cv_scale, self.cv_scale)
+
+    def draw_wiring(self, cv, b):
+        """Hand-routed, non-crossing wires: FM-1 USB-C contacts (left) -> board pads."""
         F = ("Segoe UI", 9, "bold")
         f = ("Segoe UI", 8)
-        # --- USB-C side (left)
-        cv.create_text(70, 18, text="FM-1 USB-C cable", fill=FG, font=F)
-        cv.create_rectangle(20, 34, 120, 200, fill="#2b2b2b", outline="#111", width=2)
-        # --- Pico (right), USB at the top
-        cv.create_rectangle(290, 30, 420, 240, fill="#2e7d4f", outline="#1d5234", width=2)
-        cv.create_rectangle(333, 14, 377, 32, fill="#bfbfbf", outline="#777")
-        cv.create_text(328, 22, text="USB to PC", anchor="e", fill=MUTED, font=f)
-        cv.create_text(372, 200, text="Raspberry\nPi Pico\n(top view)", fill="white",
-                       font=("Segoe UI", 9, "bold"), justify="center")
-        for i in range(10):          # left and right pin rows
-            for x in (298, 412):
-                y = 52 + i * 18
-                cv.create_oval(x - 4, y - 4, x + 4, y + 4, fill="#d9c27a", outline="")
-        rows = [  # (y, signal, contact, colour, outline, pin, gpio)
-            (52, "D+", "A6", GREEN, GREEN, 1, "GP0"),
-            (70, "D-", "A7", "#f2f2f2", "#777777", 2, "GP1"),
-            (88, "GND", "", BLACK, BLACK, 3, "GND"),
-        ]
-        names = {GREEN: "green", "#f2f2f2": "white", BLACK: "black"}
-        for y0, sig, contact, col, edge, pin, gp in rows:
-            yc = 60 + (pin - 1) * 40          # wire height at the cable end
-            # contact label inside the cable block
-            cv.create_text(30, yc, text="%s %s" % (sig, contact), anchor="w", fill="white",
-                           font=F)
-            # wire: cable -> bend -> pin (a separate bend column per wire, no overlaps)
-            bx = 214 + (pin - 1) * 18
-            pts = (120, yc, bx, yc, bx, y0, 298, y0)
-            cv.create_line(*pts, fill=edge, width=7, joinstyle="round")
-            cv.create_line(*pts, fill=col, width=4, joinstyle="round")
-            cv.create_text(126, yc - 11, text="%s  (%s)" % (sig, names[col]), anchor="w",
+        cv.create_text(70, 34, text="FM-1 USB-C cable", fill=FG, font=F)
+        cv.create_rectangle(20, 54, 120, 200, fill="#2b2b2b", outline="#111", width=2)
+        x0, y0, x1, y1 = b["board"]
+        cv.create_rectangle(x0, y0, x1, y1, fill="#2e7d4f", outline="#1d5234", width=2)
+        cv.create_rectangle(*b["usb"], fill="#bfbfbf", outline="#777")
+        if b["usb_label"]:
+            cv.create_text(*b["usb_label"], text="USB to PC", anchor="e", fill=MUTED, font=f)
+        else:  # top wires run above the board: label the USB from inside
+            ux = (b["usb"][0] + b["usb"][2]) / 2
+            cv.create_text(ux, y0 + 10, text="USB to PC", fill="#cfe8d8", font=f)
+        nx, ny, nt = b["name"]
+        cv.create_text(nx, ny, text=nt, fill="white", font=("Segoe UI", 9, "bold"),
+                       justify="center")
+        lx, rx = b["padx"]
+        for y in b["left"]:
+            cv.create_oval(lx - 4, y - 4, lx + 4, y + 4, fill="#d9c27a", outline="")
+        for y in b["right"]:
+            cv.create_oval(rx - 4, y - 4, rx + 4, y + 4, fill="#d9c27a", outline="")
+        cable = dict(zip(b["order"], CABLE_Y))
+        for sig in b["order"]:
+            label, col, edge, cname = SIG[sig]
+            yc = cable[sig]
+            pts, side, row, padlabel = b["wires"][sig]
+            px, py = (lx, b["left"][row]) if side == "L" else (rx, b["right"][row])
+            full = [120, yc] + pts + [px, py]
+            cv.create_text(30, yc, text=label, anchor="w", fill="white", font=F)
+            cv.create_line(*full, fill=edge, width=7, joinstyle="round")
+            cv.create_line(*full, fill=col, width=4, joinstyle="round")
+            cv.create_text(126, yc - 11, text="%s  (%s)" % (sig, cname), anchor="w",
                            fill=FG, font=F)
-            # pin marker + label on the board
-            cv.create_oval(292, y0 - 6, 304, y0 + 6, fill="#ffd54a", outline="#a07800", width=2)
-            cv.create_text(308, y0, text="pin %d  %s" % (pin, gp), anchor="w", fill="white",
-                           font=("Segoe UI", 8, "bold"))
+            cv.create_oval(px - 6, py - 6, px + 6, py + 6, fill="#ffd54a", outline="#a07800",
+                           width=2)
+            if side == "L":
+                cv.create_text(px + 10, py, text=padlabel, anchor="w", fill="white",
+                               font=("Segoe UI", 8, "bold"))
+            else:
+                cv.create_text(px - 10, py, text=padlabel, anchor="e", fill="white",
+                               font=("Segoe UI", 8, "bold"))
         # 5 V: not connected
-        cv.create_text(30, 180, text="5V VBUS", anchor="w", fill="#ff9b9b", font=F)
-        cv.create_line(120, 180, 170, 180, fill=RED, width=4)
-        cv.create_rectangle(168, 172, 184, 188, fill="#e0d6a8", outline="#a59a6a")
-        cv.create_text(190, 174, text="NOT connected", anchor="w", fill=RED, font=F)
-        cv.create_text(190, 190, text="(tape it off)", anchor="w", fill=RED, font=f)
-        cv.create_text(20, 258, text="Only this way round works: D+ -> pin 1, D- -> pin 2",
-                       anchor="w", fill=FG, font=F)
+        yv = CABLE_Y[3]
+        cv.create_text(30, yv, text="5V VBUS", anchor="w", fill="#ff9b9b", font=F)
+        cv.create_line(120, yv, 150, yv, fill=RED, width=4)
+        cv.create_rectangle(148, yv - 8, 164, yv + 8, fill="#e0d6a8", outline="#a59a6a")
+        if not b["vbus_text"]:  # no room outside: say it inside the cable block
+            cv.create_text(30, yv + 13, text="not connected", anchor="w", fill="#ff9b9b",
+                           font=f)
+        if b["vbus_text"]:
+            cv.create_text(170, yv - 6, text="NOT connected", anchor="w", fill=RED, font=F)
+            cv.create_text(170, yv + 10, text="(tape it off)", anchor="w", fill=RED, font=f)
+        cv.create_text(20, 258, text=b["note"], anchor="w", fill=FG, font=F)
+
     # --------------------------------------------------------------- helpers
     def newest_dump(self):
         if not BACKUPS.exists():
@@ -494,13 +595,37 @@ class App(tk.Tk):
         self.run(["setup", "--jl-dir", str(JL_DIR), "--uf2", str(UF2), "--yes"],
                  "Prepare", on_done=done)
 
+    @staticmethod
+    def rp2350_drive():
+        """A mounted RP2350 (Pico 2) boot drive, or None."""
+        import string
+        for d in string.ascii_uppercase[2:]:
+            info = Path("%s:\\INFO_UF2.TXT" % d)
+            try:
+                if info.exists() and "RP2350" in info.read_text(errors="replace"):
+                    return d + ":"
+            except OSError:
+                continue
+        return None
+
     def do_flash(self):
+        b = BOARDS.get(self.board_var.get(), BOARDS[DEFAULT_BOARD])
         if not messagebox.askokcancel(
-                "Flash the Pico",
-                "Hold BOOTSEL while plugging the Pico into this PC, so the RPI-RP2 drive "
-                "appears.\n\nThe FM-1 must NOT be connected for this.\n\nReady?"):
+                "Flash the board",
+                "Board: %s\n\n%s\n\nThe FM-1 must NOT be connected for this.\n\nReady?"
+                % (self.board_var.get(), b["boot"])):
             return
-        self.run(["flash-xiao", str(UF2)], "Flash the Pico")
+        d = self.rp2350_drive()
+        if d:
+            messagebox.showerror(
+                "Pico 2 / RP2350 not supported",
+                "The board on %s is an RP2350 (for example a Raspberry Pi Pico 2).\n\n"
+                "The FM-1 Transporter firmware only runs on the RP2040: use a Pico, Pico W, "
+                "XIAO RP2040 or RP2040-Zero." % d)
+            self.say("RP2350 board found on %s: not supported, use an RP2040 board." % d,
+                     "bad")
+            return
+        self.run(["flash-xiao", str(UF2)], "Flash the board")
 
     def do_info(self):
         self.say("Now switch the FM-1 ON (it can take a few tries: off, wait 3 s, on).", "warn")
