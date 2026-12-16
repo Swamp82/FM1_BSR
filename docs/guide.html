@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FM-1 Pico unbrick</title>
+<meta name="claude:search" content="A step-by-step wizard for bringing a dead M-VAVE FM-1 synth back to life with a Raspberry Pi Pico on its USB-C data lines. It shows the three-wire cable wiring as a drawing, walks through flashing the Pico, forcing the chip's recovery mode, backing up and writing official V15 firmware, with copyable commands, what the console should say at each step and a troubleshooting table. Also known as a JieLi WL82 UBOOT recovery guide or FM-1 Transporter walkthrough.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#0c1411);--ink:light-dark(#11201a,#e7efe9);--mute:light-dark(#4d5f57,#9fb2a8);
+--pcb:#0b4a36;--pcb2:#0e5c43;--cu:#d9973f;--cu2:light-dark(#a8661c,#e7ad5e);--red:#e2412f;
+--card:light-dark(#f3f6f4,#141f1a);--line:light-dark(#d5ddd8,#253530);--ok:light-dark(#0f7a4f,#4fd39a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Archivo,system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,60px);padding-inline:max(5vw,16px)}
+.in{max-width:1240px;margin:0 auto}
+h1,h2,h3{line-height:1.08;margin:0 0 .4em;font-weight:800}
+h1{font-size:clamp(34px,5vw,52px)}h2{font-size:clamp(26px,3.4vw,36px)}h3{font-size:19px}
+p{margin:0 0 .8em;max-width:68ch}
+code,pre,.mono{font-family:"JetBrains Mono",ui-monospace,monospace}
+code{font-size:.9em;overflow-wrap:anywhere}
+pre,.scroll{overflow-x:auto}
+/* hero */
+.hero{background:var(--pcb);color:#eef7f1}
+.hero .in{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:clamp(20px,4vw,48px);align-items:center}
+.hero p{color:#cfe3d8;font-size:17px}
+.hero .lead b{color:#ffd59a}
+.pills{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.pill{border:1px solid #2f7a60;border-radius:99px;padding:6px 12px;font-size:14px;color:#dcefe4}
+.pill b{color:#ffd59a;font-weight:600}
+figure{margin:0}
+figcaption{font-size:14px;color:#bcd6c9;margin-top:8px}
+svg{max-width:100%;height:auto;display:block}
+@media(max-width:860px){.hero .in{grid-template-columns:minmax(0,1fr)}}
+/* wiring table */
+.wire{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:18px}
+.w{background:#0a3a2b;border-radius:10px;padding:10px 12px;border-left:6px solid var(--c)}
+.w b{display:block;font-size:15px}.w span{font-size:13px;color:#bcd6c9}
+@media(max-width:600px){.wire{grid-template-columns:repeat(2,minmax(0,1fr))}}
+/* stepper */
+.prog{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:18px}
+.bar{flex:1 1 220px;height:12px;background:var(--card);border:1px solid var(--line);border-radius:99px;overflow:hidden}
+.bar i{display:block;height:100%;background:var(--cu);width:0;transition:width .3s}
+.steps{display:grid;grid-template-columns:minmax(220px,300px) minmax(0,1fr);gap:clamp(16px,3vw,36px);align-items:start}
+.nav{display:flex;flex-direction:column;gap:6px;position:sticky;top:16px}
+.nav button{all:unset;cursor:pointer;display:flex;gap:10px;align-items:center;padding:10px 12px;border-radius:10px;min-height:44px;font-size:15px}
+.nav button:hover{background:var(--card)}
+.nav button:focus-visible,.btn:focus-visible,.chk:focus-visible{outline:3px solid var(--cu);outline-offset:2px}
+.nav button[aria-current=step]{background:var(--card);font-weight:700}
+.dot{flex:none;width:28px;height:28px;border-radius:50%;display:grid;place-items:center;font-size:13px;font-weight:700;border:2px solid var(--line);color:var(--mute)}
+.done .dot{background:var(--ok);border-color:var(--ok);color:#fff}
+[aria-current=step] .dot{border-color:var(--cu);color:var(--cu2)}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:clamp(18px,3vw,32px)}
+.panel ol,.panel ul{padding-left:1.2em;margin:0 0 1em}.panel li{margin-bottom:.45em}
+.see{border-left:5px solid var(--ok);background:light-dark(#e8f5ee,#10261c);padding:12px 14px;border-radius:8px;margin:14px 0}
+.see b{color:var(--ok)}
+.warn{border-left:5px solid var(--red);background:light-dark(#fdeceb,#2a1513);padding:12px 14px;border-radius:8px;margin:14px 0}
+.cmd{position:relative;margin:10px 0}
+.cmd pre{background:#0b1813;color:#d7f2e3;border-radius:10px;padding:14px 92px 14px 14px;margin:0;font-size:14px;line-height:1.5}
+.btn{cursor:pointer;border:0;border-radius:8px;padding:0 14px;min-height:44px;font:600 15px Archivo,sans-serif;background:var(--cu);color:#1a1206}
+.btn.ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}
+.cmd .btn{position:absolute;top:6px;right:6px;min-height:36px;font-size:13px;padding:0 10px}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:18px}
+.chk{display:flex;gap:10px;align-items:center;min-height:44px;cursor:pointer;font-weight:600}
+.chk input{width:22px;height:22px;accent-color:var(--ok)}
+@media(max-width:860px){.steps{grid-template-columns:minmax(0,1fr)}.nav{position:static;flex-direction:row;overflow-x:auto}.nav button{flex:none}.nav .lbl{display:none}}
+/* trouble */
+.trouble{background:var(--card)}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:12px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:14px;color:var(--mute);font-weight:600}
+td:first-child{font-weight:600}
+.facts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
+.fact{border-top:3px solid var(--cu);padding-top:10px}
+.fact b{display:block;font-size:clamp(20px,2.4vw,26px);font-family:"JetBrains Mono",monospace}
+.fact span{font-size:14px;color:var(--mute)}
+@media(max-width:760px){.facts{grid-template-columns:repeat(2,minmax(0,1fr))}}
+footer{font-size:14px;color:var(--mute)}
+footer a{color:var(--cu2)}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mute)}.stack td:empty{display:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<section class="band hero">
+ <div class="in">
+  <div>
+   <h1>Bring a dead FM-1 back with a Raspberry Pi Pico</h1>
+   <p class="lead">Three wires on the FM-1's USB-C data lines force the chip's built-in recovery mode. From there the flash is backed up and <b>official V15</b> is written back. No opening the case, no clip.</p>
+   <div class="pills">
+    <span class="pill">Works on a <b>dark</b> FM-1</span>
+    <span class="pill"><b>RP2040</b> Pico, not Pico 2</span>
+    <span class="pill">Windows, Python, ~20 min</span>
+   </div>
+   <div class="wire">
+    <div class="w" style="--c:#2fb36b"><b>Pin 1 · GP0</b><span>D+ · green · USB-C A6</span></div>
+    <div class="w" style="--c:#f1f1f1"><b>Pin 2 · GP1</b><span>D- · white · USB-C A7</span></div>
+    <div class="w" style="--c:#111"><b>Pin 3 · GND</b><span>GND · black</span></div>
+    <div class="w" style="--c:var(--red)"><b>Not connected</b><span>VBUS 5 V · red · tape it off</span></div>
+   </div>
+  </div>
+  <figure>
+   <svg viewBox="0 0 640 430" role="img" aria-label="Wiring: Pico pin 1 GP0 to the FM-1's USB-C D+ (green), pin 2 GP1 to D- (white), pin 3 GND to GND (black); the red 5 V wire is taped off and not connected.">
+    <defs>
+     <linearGradient id="board" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1e9a5a"/><stop offset="1" stop-color="#157a46"/></linearGradient>
+     <linearGradient id="metal" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#e8ecef"/><stop offset="1" stop-color="#9aa3aa"/></linearGradient>
+     <linearGradient id="synth" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2b2f33"/><stop offset="1" stop-color="#16191c"/></linearGradient>
+    </defs>
+    <!-- Pico -->
+    <ellipse cx="135" cy="412" rx="110" ry="10" fill="#062a1e" opacity=".55"/>
+    <rect x="60" y="40" width="150" height="360" rx="10" fill="url(#board)"/>
+    <rect x="60" y="40" width="150" height="6" rx="3" fill="#3fc07c" opacity=".6"/>
+    <rect x="108" y="22" width="54" height="30" rx="5" fill="url(#metal)"/>
+    <rect x="116" y="30" width="38" height="12" rx="3" fill="#59626a"/>
+    <text x="135" y="16" fill="#cfe3d8" font-size="12" text-anchor="middle">USB to PC</text>
+    <rect x="104" y="170" width="62" height="62" rx="4" fill="#1b1e20"/>
+    <text x="135" y="206" fill="#9aa3aa" font-size="11" text-anchor="middle">RP2040</text>
+    <rect x="150" y="110" width="22" height="14" rx="2" fill="#f4f4f4"/>
+    <text x="161" y="146" fill="#d6efe1" font-size="10" text-anchor="middle">BOOTSEL</text>
+    <g id="pins"></g>
+    <text x="135" y="270" fill="#eaf7ef" font-size="15" font-weight="800" text-anchor="middle">Pico</text>
+    <!-- pin labels -->
+    <text x="50" y="74" fill="#fff" font-size="13" font-weight="700" text-anchor="end">1</text>
+    <text x="50" y="92" fill="#fff" font-size="13" font-weight="700" text-anchor="end">2</text>
+    <text x="50" y="110" fill="#fff" font-size="13" font-weight="700" text-anchor="end">3</text>
+    <text x="84" y="74" fill="#eaf7ef" font-size="11">GP0</text>
+    <text x="84" y="92" fill="#eaf7ef" font-size="11">GP1</text>
+    <text x="84" y="110" fill="#eaf7ef" font-size="11">GND</text>
+    <!-- wires -->
+    <path d="M70 70 C 260 70, 300 210, 420 222" fill="none" stroke="#2fb36b" stroke-width="5" stroke-linecap="round"/>
+    <path d="M70 88 C 250 88, 290 236, 420 238" fill="none" stroke="#f1f1f1" stroke-width="5" stroke-linecap="round"/>
+    <path d="M70 106 C 240 106, 280 262, 420 254" fill="none" stroke="#141414" stroke-width="5" stroke-linecap="round"/>
+    <path d="M420 270 C 360 280, 340 320, 330 340" fill="none" stroke="#e2412f" stroke-width="5" stroke-linecap="round"/>
+    <rect x="312" y="336" width="34" height="22" rx="4" fill="#f2d16b" transform="rotate(-18 329 347)"/>
+    <text x="300" y="384" fill="#ffd59a" font-size="12">5 V taped off</text>
+    <!-- USB-C pigtail plug -->
+    <rect x="420" y="208" width="58" height="76" rx="10" fill="#1b1e20"/>
+    <rect x="478" y="226" width="30" height="40" rx="9" fill="url(#metal)"/>
+    <text x="449" y="302" fill="#cfe3d8" font-size="12" text-anchor="middle">USB-C plug</text>
+    <!-- FM-1 -->
+    <ellipse cx="575" cy="412" rx="70" ry="9" fill="#062a1e" opacity=".55"/>
+    <rect x="512" y="120" width="120" height="282" rx="14" fill="url(#synth)"/>
+    <rect x="526" y="140" width="92" height="44" rx="4" fill="#0f1a24"/>
+    <rect x="530" y="144" width="84" height="36" rx="2" fill="#071018"/>
+    <text x="572" y="167" fill="#3a5566" font-size="11" text-anchor="middle">dark</text>
+    <g fill="#3a4046"><circle cx="545" cy="210" r="11"/><circle cx="599" cy="210" r="11"/></g>
+    <g id="keys"></g>
+    <rect x="508" y="236" width="8" height="20" rx="2" fill="#7f8a92"/>
+    <text x="572" y="112" fill="#eaf7ef" font-size="15" font-weight="800" text-anchor="middle">FM-1</text>
+    <!-- labels on wires -->
+    <text x="300" y="150" fill="#7be0a8" font-size="12" font-weight="700">D+</text>
+    <text x="300" y="196" fill="#ffffff" font-size="12" font-weight="700">D-</text>
+    <text x="282" y="236" fill="#c9d3cd" font-size="12" font-weight="700">GND</text>
+   </svg>
+   <figcaption>Three wires from the top-left pins of the Pico (USB end up) to the FM-1's USB-C data lines. The FM-1 runs on its own battery.</figcaption>
+  </figure>
+ </div>
+</section>
+
+<section class="band" id="steps">
+ <div class="in">
+  <h2>The steps</h2>
+  <div class="prog"><div class="bar"><i id="bar"></i></div><span id="ptxt" class="mono">0 of 9 done</span><button class="btn ghost" id="reset">Start over</button></div>
+  <div class="steps">
+   <nav class="nav" id="nav" aria-label="Steps"></nav>
+   <article class="panel" id="panel" aria-live="polite"></article>
+  </div>
+ </div>
+</section>
+
+<section class="band trouble" id="trouble">
+ <div class="in">
+  <h2>When it doesn't work</h2>
+  <p>Every line here happened during a real recovery. The console messages are what the Pico prints on its first serial port.</p>
+  <div class="scroll">
+  <table class="stack">
+   <thead><tr><th>What you see</th><th>Why</th><th>Fix</th></tr></thead>
+   <tbody id="tbody"></tbody>
+  </table>
+  </div>
+ </div>
+</section>
+
+<section class="band" id="facts">
+ <div class="in">
+  <h2>Numbers to check against</h2>
+  <div class="facts" id="factgrid"></div>
+ </div>
+</section>
+
+<section class="band">
+ <div class="in">
+  <footer>
+   <p>Built on <a href="https://github.com/Quixotic7/MvaveFM1Unbricker">MvaveFM1Unbricker</a> (Quixotic7), the <a href="https://github.com/kurogedelic/FM-1-transporter">FM-1 Transporter</a> (kurogedelic) and <a href="https://github.com/kagaimiq/jl-uboot-tool">jl-uboot-tool</a> (kagaimiq). Unofficial, not affiliated with M-VAVE. The Transporter is listed as tested on the Seeed XIAO RP2040; this walkthrough used its build on a plain Raspberry Pi Pico, which worked. Your progress is remembered in this browser only.</p>
+  </footer>
+ </div>
+</section>
+
+<script>
+{
+const steps=[
+ {t:"Gather parts",b:`<p>Everything on this list, before you start.</p>
+ <ul><li><b>Raspberry Pi Pico</b> (RP2040). Not a Pico 2: its D+ pull-up bug breaks the key.</li>
+ <li><b>A USB-C plug pigtail</b>, or a spare USB-C cable cut open. You need its D+, D- and GND wires.</li>
+ <li><b>A micro-USB data cable</b> for the Pico, plugged straight into the PC (no hub).</li>
+ <li><b>A Windows PC</b> with Python 3 and Git.</li>
+ <li><b>The FM-1, fully charged.</b> It runs on its own battery during the recovery: a flat battery means the chip never starts and nothing answers.</li>
+ <li><b>A multimeter</b> (optional) to check which wire is D+.</li></ul>`},
+ {t:"Get the tools",b:`<p>In a folder of your choice, open PowerShell and run:</p>
+ ${cmd(`git clone https://github.com/Quixotic7/MvaveFM1Unbricker.git
+cd MvaveFM1Unbricker
+python -m pip install --user pyserial
+python fm1_transporter_recover.py setup`)}
+ <p>Then put the official <b>V15</b> firmware in the same folder as <code>V15-FM-1.fwsc</code>. It is kept at <a href="https://github.com/Quixotic7/FM1Backups">github.com/Quixotic7/FM1Backups</a>.</p>
+ <div class="see"><b>You should see</b> <code>Setup complete</code>, with every fingerprint <code>OK</code>, and a new file <code>transporter\\fm1_transporter.uf2</code>.</div>
+ <div class="warn"><b>V16 will not work here.</b> M-VAVE's site now offers V16, which is bigger than the area the Transporter may write. Put V15 back first, then update to V16 the normal way.</div>`},
+ {t:"Flash the Pico",b:`<ol><li>Hold <b>BOOTSEL</b> on the Pico and plug it into the PC. A drive called <b>RPI-RP2</b> appears.</li>
+ <li>Copy <code>transporter\\fm1_transporter.uf2</code> onto that drive. The Pico reboots by itself.</li></ol>
+ <div class="see"><b>You should see</b> two new COM ports in Device Manager (for example COM4 and COM5). An entry called <b>Reset</b> under Other devices is normal: it is an extra interface of the Pico with no driver.</div>
+ <p>The firmware banner says "XIAO RP2040". That's fine: the pins are the same, GP0 and GP1.</p>`},
+ {t:"Wire it",b:`<p>FM-1 <b>switched off</b>. Pico unplugged.</p>
+ <ul><li><b>Pin 1 (GP0)</b> → <b>D+</b>, usually green, USB-C contact A6.</li>
+ <li><b>Pin 2 (GP1)</b> → <b>D-</b>, usually white, contact A7.</li>
+ <li><b>Pin 3 (GND)</b> → <b>GND</b>, black.</li>
+ <li><b>Red 5 V</b>: not connected. Tape the end.</li></ul>
+ <p>Pin 1 is the corner pin next to the Pico's USB connector, on the side printed GP0.</p>
+ <div class="warn"><b>Only this way round works.</b> The recovery key uses D+ as clock and D- as data. Cheap cables mix up their colours: if you have a meter, check that the wire on pin 1 really reaches contact A6.<br><br><b>Solder the wires,</b> or use proper header pins. Jumper sockets pushed onto thin wire stubs give loose, on-off contacts.</div>`},
+ {t:"Start the wizard",b:`<p>Start the tool <b>before</b> switching the FM-1 on. It reads the Pico's console all the time, which the hand-over needs.</p>
+ ${cmd(`python fm1_transporter_recover.py wizard --v15 V15-FM-1.fwsc`)}
+ <p>Plug the Pico in when the wizard asks. If it was already plugged in, unplug and replug it so the key starts from a clean start.</p>
+ <div class="see"><b>You should see</b> on the console: <code>KEY: sending 0x16EF, polarity A ... Switch the FM-1 ON now.</code> followed by a growing <code>KEY: n packets</code> count.</div>`},
+ {t:"Switch the FM-1 on",b:`<p>Now switch the FM-1 <b>on</b>. The Pico has the key on the lines at the moment the chip wakes up, which drops it into the recovery mode in its mask ROM.</p>
+ <div class="see"><b>You should see,</b> within a few seconds:<br>
+ <code>ACK (data line held low)</code><br>
+ <code>PULSE: D+ high (ROM pull-up)</code><br>
+ <code>HANDOFF: pulses stopped, PIO host started</code><br>
+ <code>UBOOT READY: enumerated and answered INQUIRY</code></div>
+ <p>One <code>false ACK, resuming key</code> line before the real one is normal. Nothing at all? Switch the FM-1 off and on again a few times, 10 s apart, then see the troubleshooting table.</p>`},
+ {t:"Back up the flash",b:`<p>The wizard reads the whole 1 MB twice and compares the reads before anything else. Keep that file somewhere safe: it holds your sounds and settings.</p>
+ <div class="see"><b>You should see</b> <code>OK key=980F type=3 id=856014</code> (or <code>B36014</code> on newer units with the logo on the front), then two reads with the same SHA-256.</div>`},
+ {t:"Write V15",b:`<p>The wizard first does a dry run, then asks you to type <b>WRITE</b>.</p>
+ <ul><li>It writes only the firmware area, <code>0x4000–0x92FFF</code>: 143 sectors. The boot head and your data area are not touched.</li>
+ <li>Each sector is erased, written and read back, then the whole flash is read again and compared.</li>
+ <li>About a minute. Don't touch the wires, the Pico or the FM-1 meanwhile.</li></ul>
+ <div class="see"><b>You should see</b> <code>143 sectors written</code> and <code>Final full read EQUALS the expected image</code>.</div>`},
+ {t:"Finish",b:`<ol><li>Switch the FM-1 <b>off</b>.</li><li>Remove the three wires.</li><li>Switch it <b>on</b>: stock V15 with a working screen.</li></ol>
+ <p>To go to V16 or a community firmware, use M-VAVE's updater or Workbench <b>on a full battery, with the PC kept awake</b>. A battery dip mid-update is the usual way an FM-1 gets bricked. Keep the Pico as it is: it is now your rescue tool.</p>
+ <div class="see"><b>Done.</b> Your FM-1 is back.</div>`}
+];
+const trouble=[
+ ["Only KEY: n packets, nothing else","The FM-1 never started, or D+/D- don't reach its USB-C contacts","Charge the FM-1 fully; check pin 1 → A6 and pin 2 → A7 with a meter; replug the Pico, then power the FM-1 on"],
+ ["ACK, then false ACK, resuming key","A glitch on the data line, not the FM-1","Normal once. If it repeats, shorten and solder the wires"],
+ ["PULSE … D+ released, then no device mounted yet","The Pico's console wasn't read, so its output backed up and spoiled the hand-over timing","Start the wizard first, then power the FM-1; never run the Transporter with no program reading its console"],
+ ["ERR info","The Pico runs a Transporter build without the JieLi loader inside (kurogedelic's plain release)","Flash transporter\\fm1_transporter.uf2 that setup built, which has the loader spliced in"],
+ ["uboot=0 loader=1","An earlier session left the loader running in the chip's RAM","Run rekey, then switch the FM-1 off and on"],
+ ["Refuses the .fwsc file","It's V16, which runs past 0x92FFF","Use V15 (hash below); install V16 later the normal way"],
+ ["No RPI-RP2 drive after flash-xiao","The automatic reset didn't work on this board","Hold BOOTSEL while plugging the Pico in, copy the .uf2 by hand"],
+ ["Reset under Other devices","An extra interface of the Pico with no driver","Ignore it"]
+];
+const facts=[["AC791N","Chip (JieLi WL82)"],["980F","Chip key"],["856014","Flash ID, older units (B36014 newer)"],["143","Sectors written, 0x4000–0x92FFF"],["db1642b2…","V15 file SHA-256"],["6edf3c37…","V15 firmware-region SHA-256"],["1 MiB","Full flash backup size"],["0x16EF","Recovery key"]];
+
+function cmd(s){return `<div class="cmd"><pre><code>${s.replace(/&/g,'&amp;').replace(/</g,'&lt;')}</code></pre><button class="btn copy" type="button">Copy</button></div>`}
+const esc=s=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+
+let st={cur:0,done:[]};
+try{const s=JSON.parse(localStorage.getItem('fm1-unbrick')||'null');if(s&&Array.isArray(s.done))st=s}catch(e){}
+const save=()=>{try{localStorage.setItem('fm1-unbrick',JSON.stringify(st))}catch(e){}};
+
+const nav=document.getElementById('nav'),panel=document.getElementById('panel');
+function render(){
+ nav.innerHTML=steps.map((s,i)=>`<button type="button" data-i="${i}" class="${st.done.includes(i)?'done':''}" ${i===st.cur?'aria-current="step"':''}><span class="dot">${st.done.includes(i)?'✓':i+1}</span><span class="lbl">${s.t}</span></button>`).join('');
+ const s=steps[st.cur],d=st.done.includes(st.cur);
+ panel.innerHTML=`<h3>Step ${st.cur+1} of ${steps.length} · ${s.t}</h3>${s.b}
+ <div class="row"><label class="chk"><input type="checkbox" id="chk" ${d?'checked':''}> This step is done</label></div>
+ <div class="row"><button class="btn ghost" id="prev" type="button" ${st.cur===0?'disabled':''}>Back</button><button class="btn" id="next" type="button">${st.cur===steps.length-1?'Finish':'Next step'}</button></div>`;
+ const n=st.done.length;
+ document.getElementById('bar').style.width=(n/steps.length*100)+'%';
+ document.getElementById('ptxt').textContent=`${n} of ${steps.length} done`;
+}
+nav.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;st.cur=+b.dataset.i;save();render()});
+panel.addEventListener('click',e=>{
+ if(e.target.id==='prev'&&st.cur>0){st.cur--;save();render()}
+ else if(e.target.id==='next'){if(!st.done.includes(st.cur))st.done.push(st.cur);if(st.cur<steps.length-1)st.cur++;save();render();panel.scrollIntoView({block:'nearest'})}
+ else if(e.target.classList.contains('copy')){const t=e.target.parentNode.querySelector('code').textContent;navigator.clipboard?.writeText(t).then(()=>{e.target.textContent='Copied'},()=>{e.target.textContent='Select it'});setTimeout(()=>{e.target.textContent='Copy'},1600)}
+});
+panel.addEventListener('change',e=>{if(e.target.id!=='chk')return;st.done=st.done.filter(x=>x!==st.cur);if(e.target.checked)st.done.push(st.cur);save();render()});
+document.getElementById('reset').addEventListener('click',()=>{st={cur:0,done:[]};save();render()});
+
+document.getElementById('tbody').innerHTML=trouble.map(r=>`<tr>${r.map((c,i)=>`<td>${i===0?`<code>${esc(c)}</code>`:esc(c)}</td>`).join('')}</tr>`).join('');
+document.getElementById('factgrid').innerHTML=facts.map(f=>`<div class="fact"><b>${esc(f[0])}</b><span>${esc(f[1])}</span></div>`).join('');
+
+/* Pico castellated pins and FM-1 keys */
+const ns='http://www.w3.org/2000/svg';
+const pins=document.getElementById('pins');
+for(let i=0;i<20;i++){const y=64+i*17.5;for(const x of[60,200]){const c=document.createElementNS(ns,'circle');c.setAttribute('cx',x+5);c.setAttribute('cy',y+6);c.setAttribute('r',5);c.setAttribute('fill',(x===60&&i<3)?'#ffd59a':'#d9973f');pins.appendChild(c)}}
+const keys=document.getElementById('keys');
+for(let r=0;r<3;r++)for(let k=0;k<5;k++){const e=document.createElementNS(ns,'rect');e.setAttribute('x',526+k*19);e.setAttribute('y',244+r*44);e.setAttribute('width',15);e.setAttribute('height',36);e.setAttribute('rx',3);e.setAttribute('fill',r===1&&k%2?'#3a4046':'#e9ecee');keys.appendChild(e)}
+render();
+}
+</script>
+</body>
+</html>
