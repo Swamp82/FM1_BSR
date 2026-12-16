@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+import webbrowser
 
 if len(sys.argv) > 1 and sys.argv[1] == "--tool":
     # The installed .exe runs the recovery tool in-process when called with --tool.
@@ -62,6 +63,7 @@ WORK_DIR = DATA
 V15_SHA = "db1642b2b6fa5c2cccb11ffd13878068bb28601678d3644049f99dc40e7edb8a"
 V15_URL = "https://github.com/Quixotic7/FM1Backups/raw/HEAD/V15-FM-1.fwsc"
 REPO_URL = "https://github.com/Swamp82/FM1_BSR"
+SPONSOR_URL = "https://github.com/sponsors/Swamp82"
 
 # The console python next to pythonw, so the child has a real stdout.
 PY = Path(sys.executable)
@@ -131,7 +133,7 @@ class App(tk.Tk):
     def build(self):
         st = ttk.Style(self)
         st.theme_use("clam")
-        st.configure("TButton", padding=(10, 6), font=("Segoe UI", 10))
+        st.configure("TButton", padding=(6, 6), font=("Segoe UI", 10))
         st.configure("Go.TButton", font=("Segoe UI", 10, "bold"))
         st.configure("Danger.TButton", font=("Segoe UI", 10, "bold"), foreground="#a11")
 
@@ -140,6 +142,12 @@ class App(tk.Tk):
         tk.Label(head, text="Bring a dead FM-1 back with a Raspberry Pi Pico",
                  bg=ACCENT, fg="white", font=("Segoe UI", 15, "bold")).pack(
             side="left", padx=16, pady=10)
+        for text, url in [("\u2764 Sponsor", SPONSOR_URL), ("GitHub", REPO_URL)]:
+            lb = tk.Label(head, text=text, bg="white" if "Sponsor" in text else ACCENT,
+                          fg="#bf3989" if "Sponsor" in text else "white",
+                          font=("Segoe UI", 10, "bold"), padx=12, pady=4, cursor="hand2")
+            lb.pack(side="right", padx=(0, 12))
+            lb.bind("<Button-1>", lambda e, u=url: webbrowser.open(u))
 
         body = tk.Frame(self, bg=BG)
         body.pack(fill="both", expand=True, padx=12, pady=10)
@@ -160,7 +168,7 @@ class App(tk.Tk):
         tk.Label(card, text="Wiring", bg=PANEL, fg=FG,
                  font=("Segoe UI", 11, "bold")).pack(anchor="w", padx=10, pady=(8, 0))
         f = max(1.0, float(self.tk.call("tk", "scaling")) / 1.3333)
-        cv = tk.Canvas(card, width=int(430 * f), height=int(250 * f), bg=PANEL,
+        cv = tk.Canvas(card, width=int(430 * f), height=int(268 * f), bg=PANEL,
                        highlightthickness=0)
         cv.pack(padx=6, pady=6)
         self.draw_wiring(cv)
@@ -250,7 +258,7 @@ class App(tk.Tk):
         # --- Pico (right), USB at the top
         cv.create_rectangle(290, 30, 420, 240, fill="#2e7d4f", outline="#1d5234", width=2)
         cv.create_rectangle(333, 14, 377, 32, fill="#bfbfbf", outline="#777")
-        cv.create_text(355, 8, text="USB to PC", fill=MUTED, font=f)
+        cv.create_text(328, 22, text="USB to PC", anchor="e", fill=MUTED, font=f)
         cv.create_text(372, 200, text="Raspberry\nPi Pico\n(top view)", fill="white",
                        font=("Segoe UI", 9, "bold"), justify="center")
         for i in range(10):          # left and right pin rows
@@ -285,8 +293,8 @@ class App(tk.Tk):
         cv.create_rectangle(168, 172, 184, 188, fill="#e0d6a8", outline="#a59a6a")
         cv.create_text(190, 174, text="NOT connected", anchor="w", fill=RED, font=F)
         cv.create_text(190, 190, text="(tape it off)", anchor="w", fill=RED, font=f)
-        cv.create_text(155, 232, text="Only this way round works: D+ -> pin 1, D- -> pin 2",
-                       fill=FG, font=f)
+        cv.create_text(20, 258, text="Only this way round works: D+ -> pin 1, D- -> pin 2",
+                       anchor="w", fill=FG, font=F)
     # --------------------------------------------------------------- helpers
     def newest_dump(self):
         if not BACKUPS.exists():
