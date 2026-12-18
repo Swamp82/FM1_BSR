@@ -65,6 +65,11 @@ APP_START = fu.FW_START               # 0x4000
 APP_END = fu.FW_END                   # 0x93000: [0, APP_END) is the package region
 APP_SECTORS = (APP_END - APP_START) // SECTOR    # 143
 DATA_START = APP_END                  # device data (Felucca objects, loader, records)
+# FM1_BSR: the official V16 firmware runs to 0xA8FFF. It is written only to a unit whose
+# boot head is the verified stock V16 one (its own head is never written), and only by the
+# FM1_BSR Transporter build, whose hard write limit is this address (`limits` command).
+V16_APP_END = 0xA9000
+TRANSPORTER_WRITE_END = V16_APP_END
 
 EXPECTED_INFO = "OK key=980F type=3 id=856014"
 EXPECTED_KEY = "%04X" % fu.EXPECTED_CHIP_KEY
@@ -102,13 +107,16 @@ RP2_VOLUME = "RPI-RP2"
 # placeholder where JieLi's wl82loader.bin goes; `setup` splices the real loader in.
 SCRIPT_DIR = Path(__file__).resolve().parent
 TRANSPORTER_DIR = SCRIPT_DIR / "transporter"
-PLACEHOLDER_UF2 = TRANSPORTER_DIR / "fm1_transporter-a632d92-placeholder.uf2"
+# FM1_BSR: built from a632d92 plus firmware/fm1bsr-v16.patch (write limit 0xA9000 for V16,
+# `limits` command); same pico-sdk 2.2.0 / Arm GNU 14.2.Rel1 / seeed_xiao_rp2040 build.
+PLACEHOLDER_UF2 = TRANSPORTER_DIR / "fm1_transporter-a632d92-v16-placeholder.uf2"
 PLACEHOLDER_PATTERN = TRANSPORTER_DIR / "placeholder_loader.pattern"
 DEFAULT_UF2 = TRANSPORTER_DIR / "fm1_transporter.uf2"
-PLACEHOLDER_UF2_SHA256 = "363ec4b98071a40a1eadec14574c936c78bd8f2afdf17cc890104e887771b577"
+PLACEHOLDER_UF2_SHA256 = "d52f358ee4146a3fb3b44d65cca3bdb7269492d2305d433c8d8d7ea8a1189f56"
 PLACEHOLDER_PATTERN_SHA256 = "25f62babdb1c62753f7e293338c8ee1b6f323aec9805644b794e6581e7c5bc29"
 WL82_LOADER_SHA256 = "d41da6126760c9d66660bcc0cac8d27d221806c5e369a8036921efe68dca5376"
-TRANSPORTER_UF2_SHA256 = "f275a52a0bd870c72f523ae28a54ac4d81dda9068a271318aa21dbdf95ef55ea"
+TRANSPORTER_UF2_SHA256 = "de830b8eb91eef9b1ec903ae538fb10ae5ac5415c345b619a651a7f0adb46368"
+TRANSPORTER_FW_TAG = "fm1bsr-v16-1"
 assert WL82_LOADER_SHA256 == fu.WL82_LOADER_SHA256
 BOOTSEL_WAIT = 15.0
 REBOOT_WAIT = 20.0
@@ -255,12 +263,28 @@ class Transporter:
                                    % (addr, length, end or "no END line", want))
         return bytes(data)
 
-    def write_sector(self, addr: int, sec: bytes) -> str:
-        """wsec: the only write. The gate below mirrors the Transporter firmware."""
-        if len(sec) != SECTOR or addr % SECTOR or addr < APP_START or addr >= APP_END:
+    def limits(self) -> dict:
+        """FM1_BSR firmware: {'wmin', 'wend', 'tag'}; {} for the original V15-only build
+        (it answers ERR unknown)."""
+        reply = self.request("limits", 10.0)
+        if not reply.startswith("OK "):
+            return {}
+        try:
+            kv = dict(x.split("=", 1) for x in reply.split()[1:] if "=" in x)
+            return {"wmin": int(kv["wmin"], 16), "wend": int(kv["wend"], 16),
+                    "tag": kv.get("tag", "")}
+        except (KeyError, ValueError):
+            raise TransporterError("limits: cannot parse %r" % reply)
+
+    def write_sector(self, addr: int, sec: bytes, end: int = APP_END) -> str:
+        """wsec: the only write. The gate below mirrors the Transporter firmware; `end`
+        is APP_END (V15) unless the plan is a verified V16 on a V16-head unit."""
+        if end not in (APP_END, V16_APP_END):
+            raise fu.SafetyError("write limit 0x%X is neither V15's nor V16's" % end)
+        if len(sec) != SECTOR or addr % SECTOR or addr < APP_START or addr >= end:
             raise fu.SafetyError("refusing to write 0x%X+0x%X: only whole 4 KiB sectors in "
                                  "0x%X..0x%X are ever written" % (addr, len(sec), APP_START,
-                                                                  APP_END - 1))
+                                                                  end - 1))
         self.send("wsec %#x %08X" % (addr, crc32(sec)), sec)
         reply = self._readline(20)
         log.debug("< %s", reply)
@@ -303,7 +327,7 @@ class MockTransporter:
     port = "mock://fm1-transporter"
 
     def __init__(self, flash=None, chip_key=fu.EXPECTED_CHIP_KEY, flash_id=fu.EXPECTED_FLASH_ID,
-                 present=True, uboot=True, flaky_read=None, wsec_errors=None):
+                 present=True, uboot=True, flaky_read=None, wsec_errors=None, v16_fw=True):
         if flash is None:
             flash = fu.synthetic_flash()
         if len(flash) != FLASH_SIZE:
@@ -313,6 +337,8 @@ class MockTransporter:
         self.present, self.uboot = present, uboot
         self.flaky_read = flaky_read
         self.wsec_errors = dict(wsec_errors or {})
+        self.v16_fw = v16_fw        # False: the original V15-only firmware
+        self.write_end = TRANSPORTER_WRITE_END if v16_fw else APP_END
         self.timeout = 1.0
         self.reads = 0
         self.writes = []            # addresses programmed by wsec
@@ -398,6 +424,9 @@ class MockTransporter:
         cmd = argv[0]
         if cmd == "status":
             self._emit("OK uboot=%d v15=0 loader=1 loader_running=0" % int(self.uboot))
+        elif cmd == "limits" and self.v16_fw:
+            self._emit("OK wmin=%X wend=%X tag=%s" % (APP_START, self.write_end,
+                                                      TRANSPORTER_FW_TAG))
         elif not self.uboot:
             self._emit("ERR no-uboot")
         elif cmd == "info":
@@ -426,7 +455,7 @@ class MockTransporter:
         if got != crc:
             self._emit("ERR crc %08X" % got)
             return
-        if addr < APP_START or addr >= APP_END or addr % SECTOR:
+        if addr < APP_START or addr >= self.write_end or addr % SECTOR:
             self._emit("ERR range")
             return
         self.flash[addr:addr + SECTOR] = b"\xff" * SECTOR      # erase
@@ -920,7 +949,8 @@ def load_restore_source(args):
     """The restore source: --image FULL.bin, or the package (positional)."""
     image = getattr(args, "image", None)
     if not image:
-        return load_restore_package(args.package, args.verify_v15)
+        return load_restore_package(args.package, args.verify_v15,
+                                    getattr(args, "verify_v16", False))
     if args.package:
         raise fu.UnbrickError("give either a package or --image, not both")
     img = FlashImage.load(image)
@@ -1053,6 +1083,7 @@ class Analysis:
         self.records = []
         self.loaders = []
         self.head_equals_v15 = None
+        self.head_kind = None
         self.verdicts = []
         self.mixed = False
 
@@ -1083,6 +1114,10 @@ def analyse_dump(data: bytes, labelled, v15=None, name="dump") -> Analysis:
     a.add("(a) Head 0x00000..0x03FFF (SPL; never written)")
     head = data[:HEAD_END]
     a.add("  sha256 %s" % fu.sha256(head))
+    a.head_kind = unit_head_kind(data)
+    a.add("  head is %s" % {"v15": "the stock V15 boot head",
+                            "v16": "the stock V16 boot head (write the official V16, not V15)"}
+          .get(a.head_kind, "not a known stock boot head"))
     if v15 is not None:
         a.head_equals_v15 = head == v15.head
         if a.head_equals_v15:
@@ -1207,7 +1242,10 @@ def analyse_dump(data: bytes, labelled, v15=None, name="dump") -> Analysis:
                 a.verdicts.append("loader damaged")
                 a.add("  loader damaged: record 0x%05X points at 0x%05X, %s"
                       % (r["addr"], r["area"], "; ".join(lr["problems"]) if lr else "no loader"))
-    if a.head_equals_v15 is not None:
+    if a.head_kind == "v16":
+        a.add("  head is the stock V16 one: restore the official V16 (V15 firmware does not "
+              "start on it)")
+    elif a.head_equals_v15 is not None:
         a.add("  head %s V15" % ("==" if a.head_equals_v15 else "DIFFERS from"))
     if exact:
         a.add("  app is a single source: %s" % " == ".join(exact))
@@ -1275,7 +1313,7 @@ DONE_TEXT = """
 Done: the application area is written and verified. Now:
   1. Switch the FM-1 off.
   2. Unplug the three Transporter wires (D+, D-, GND) from the FM-1.
-  3. Switch the FM-1 on. Stock V15 shows a live screen.
+  3. Switch the FM-1 on. The stock firmware shows a live screen.
 """
 
 DANGER_TEXT = """
@@ -1289,21 +1327,61 @@ DANGER_TEXT = """
 """
 
 
+def unit_head_kind(ref) -> str:
+    """'v15', 'v16' or 'other': the unit's own boot head 0x0..0x3FFF (from a dump)."""
+    h = fu.sha256(ref[:HEAD_END])
+    return {fu.V15_HEAD_SHA256: "v15", fu.V16_HEAD_SHA256: "v16"}.get(h, "other")
+
+
 class Plan:
     def __init__(self, pkg, ref, ref_path):
         self.pkg, self.ref, self.ref_path = pkg, ref, ref_path
-        self.img = package_region(pkg)
         if len(ref) != FLASH_SIZE:
             raise fu.UnbrickError("--ref must be a full 0x%X-byte dump (%s is 0x%X)"
                                   % (FLASH_SIZE, ref_path, len(ref)))
-        if len(self.img) != APP_END or len(self.img) % SECTOR:
-            raise fu.UnbrickError("the package flash image does not cover 0x0..0x%X" % (APP_END - 1))
-        self.diff = [x for x in range(0, APP_END, SECTOR)
-                     if self.img[x:x + SECTOR] != ref[x:x + SECTOR]]
-        self.head_diff = [x for x in self.diff if x < HEAD_END]
-        self.write = [x for x in self.diff if APP_START <= x < APP_END]
         self.is_image = getattr(pkg, "is_image", False)
         self.what = "Image" if self.is_image else "Package"
+        self.v16 = (not self.is_image) and pkg.kind == "official-v16"
+        self.end = V16_APP_END if self.v16 else APP_END
+        self.unit_head = unit_head_kind(ref)
+        # FM1_BSR: the firmware must match the boot head the unit really has; the head
+        # itself is never written. A V16 head with V15 firmware is a known dark-screen state.
+        if self.v16 and self.unit_head != "v16":
+            raise fu.SafetyError(
+                "this FM-1's boot head 0x0000..0x3FFF is %s, not the stock V16 one, so the "
+                "official V16 may not start on it; refusing. Write the official V15 instead."
+                % ("the stock V15 one" if self.unit_head == "v15" else "unknown (sha256 %s)"
+                   % fu.sha256(ref[:HEAD_END])))
+        if not self.v16 and self.unit_head == "v16":
+            raise fu.SafetyError(
+                "this FM-1 has the stock V16 boot head (sha256 %s...), and V15 firmware does "
+                "not start with it (a black screen). Write the official V16 instead "
+                "(V16-FM-1.fwsc); the head is never written." % fu.V16_HEAD_SHA256[:16])
+        self.img = pkg.flash[:self.end]
+        if len(self.img) != self.end or len(self.img) % SECTOR:
+            raise fu.UnbrickError("the package flash image does not cover 0x0..0x%X"
+                                  % (self.end - 1))
+        self.overwritten_data = []
+        if self.v16:
+            # 0x93000..0xA8FFF is V15's settings store; V16 firmware lives there. Refuse if
+            # it holds update state or Felucca objects rather than overwrite them.
+            for r in find_records(ref):
+                if APP_END <= r["addr"] < self.end or (r["valid"] and
+                                                       APP_END <= r["area"] < self.end):
+                    raise fu.SafetyError("an update record or loader lies in 0x%X..0x%X "
+                                         "(record 0x%05X -> 0x%05X); refusing to overwrite it"
+                                         % (APP_END, self.end - 1, r["addr"], r["area"]))
+            felu = [x for x in range(APP_END, self.end, SECTOR) if ref[x:x + 4] == FELU]
+            if felu:
+                raise fu.SafetyError("Felucca data objects lie in 0x%X..0x%X (sectors %s); "
+                                     "refusing to overwrite them"
+                                     % (APP_END, self.end - 1, hexlist(felu)))
+            self.overwritten_data = [x for x in range(APP_END, self.end, SECTOR)
+                                     if not _erased(ref[x:x + SECTOR])]
+        self.diff = [x for x in range(0, self.end, SECTOR)
+                     if self.img[x:x + SECTOR] != ref[x:x + SECTOR]]
+        self.head_diff = [x for x in self.diff if x < HEAD_END]
+        self.write = [x for x in self.diff if APP_START <= x < self.end]
         self.data_diff = []
         if self.is_image:
             self.data_diff = [x for x in range(APP_END, FLASH_SIZE, SECTOR)
@@ -1318,7 +1396,7 @@ class Plan:
     def report(self):
         pkg = self.pkg
         log.info("%s flash image 0x0..0x%X sha256 %s...; %d sector%s differ from --ref%s",
-                 self.what, APP_END - 1, fu.sha256(self.img)[:16], len(self.diff),
+                 self.what, self.end - 1, fu.sha256(self.img)[:16], len(self.diff),
                  "" if len(self.diff) == 1 else "s",
                  ": " + hexlist(self.diff) if self.diff else "")
         if self.is_image:
@@ -1331,19 +1409,30 @@ class Plan:
                             "" if len(self.data_diff) == 1 else "s", pkg.path.name)
             else:
                 log.info("Device data 0x%X..0x%X: image == --ref", APP_END, FLASH_SIZE - 1)
-        elif pkg.fl_len > APP_END:
+        elif pkg.fl_len > self.end:
             log.info("  (the package's flash image continues past 0x%X; that part is ignored)",
-                     APP_END - 1)
+                     self.end - 1)
+        log.info("This FM-1's boot head: %s", {"v15": "stock V15", "v16": "stock V16"}.get(
+            self.unit_head, "not a known stock head"))
+        if self.v16:
+            log.info("V16 mode: the official V16 firmware 0x%X..0x%X is written (the FM1_BSR "
+                     "Transporter firmware is required).", APP_START, self.end - 1)
+            if self.overwritten_data:
+                log.info("  0x%X..0x%X holds old V15 settings in %d sector%s (%s); V16 firmware "
+                         "goes there. Your backup keeps them.", APP_END, self.end - 1,
+                         len(self.overwritten_data),
+                         "" if len(self.overwritten_data) == 1 else "s",
+                         hexlist(self.overwritten_data))
         if self.head_diff:
             log.warning("NOTE: the %s's head differs from the device's in sectors %s. The "
                         "head 0x0000..0x3FFF is NEVER written; only the application sectors are.",
                         self.what.lower(), hexlist(self.head_diff))
         else:
             log.info("Head 0x0000..0x3FFF: %s == --ref", self.what.lower())
-        log.info("Sectors to write in 0x%X..0x%X: %d", APP_START, APP_END - 1, len(self.write))
+        log.info("Sectors to write in 0x%X..0x%X: %d", APP_START, self.end - 1, len(self.write))
 
 
-def load_restore_package(path, verify_v15):
+def load_restore_package(path, verify_v15, verify_v16=False):
     found = v15_or_found(path, "package")
     if not found:
         raise fu.UnbrickError("no package given%s, and no single official V15 *.fwsc in this "
@@ -1352,13 +1441,29 @@ def load_restore_package(path, verify_v15):
     pkg = fu.Package.load(found)
     pkg.log_summary()
     pkg.check_writable(False)
-    pkg.check_fits_firmware_region("the Transporter (its firmware refuses anything past "
-                                   "0x92FFF)")
-    if verify_v15 and pkg.kind != "official-v15":
+    if pkg.kind == "official-v16":
+        # FM1_BSR: the verified official V16 may run to 0xA8FFF (checked against the
+        # unit's own boot head in Plan).
+        if pkg.end != V16_APP_END:
+            raise fu.SafetyError("%s: the official V16 should end at 0x%X, not 0x%X; refusing"
+                                 % (pkg.path.name, V16_APP_END - 1, pkg.end - 1))
+        log.info("Official V16 (sha256 verified): firmware 0x%X..0x%X", APP_START,
+                 V16_APP_END - 1)
+    else:
+        pkg.check_fits_firmware_region("the Transporter (it writes nothing past 0x92FFF "
+                                       "except the verified official V16)")
+    if verify_v15 and verify_v16:
+        if pkg.kind not in ("official-v15", "official-v16"):
+            raise fu.SafetyError("%s is neither the verified official V15 nor V16"
+                                 % pkg.path.name)
+    elif verify_v15 and pkg.kind != "official-v15":
         raise fu.SafetyError("--verify-v15 given but %s is not the verified official V15"
                              % pkg.path.name)
-    if verify_v15:
-        log.info("V15 hash verified.")
+    elif verify_v16 and pkg.kind != "official-v16":
+        raise fu.SafetyError("--verify-v16 given but %s is not the verified official V16"
+                             % pkg.path.name)
+    if verify_v15 or verify_v16:
+        log.info("%s hash verified.", "V16" if pkg.kind == "official-v16" else "V15")
     return pkg
 
 
@@ -1369,14 +1474,24 @@ def restore_session(t: Transporter, plan: Plan, args, write: bool, confirm=None)
     check_info(t)
     log.info("Fresh full read ...")
     now = t.read_flash(0, FLASH_SIZE, "Fresh read")
-    bad = [x for x in range(0, APP_END, SECTOR) if now[x:x + SECTOR] != plan.ref[x:x + SECTOR]]
+    bad = [x for x in range(0, plan.end, SECTOR) if now[x:x + SECTOR] != plan.ref[x:x + SECTOR]]
     if bad:
         raise fu.SafetyError("the flash differs from --ref in package-region sectors %s; not "
                              "writing. Take a new dump and use it as --ref." % hexlist(bad))
-    extra = [x for x in range(APP_END, FLASH_SIZE, SECTOR)
+    extra = [x for x in range(plan.end, FLASH_SIZE, SECTOR)
              if now[x:x + SECTOR] != plan.ref[x:x + SECTOR]]
     log.info("Package region 0x0..0x%X equals --ref; device-data sectors changed since --ref: %s",
-             APP_END - 1, hexlist(extra) if extra else "none")
+             plan.end - 1, hexlist(extra) if extra else "none")
+    if plan.end > APP_END:
+        lim = t.limits()
+        if not lim or lim["wend"] < plan.end or lim["wmin"] > APP_START:
+            raise fu.SafetyError(
+                "the board runs Transporter firmware that cannot write V16 (it stops at "
+                "0x92FFF%s). Click 'Prepare' and then 'Flash board' again with this version of "
+                "the app, then reconnect; nothing was written."
+                % ("" if not lim else "; it reports wend=0x%X" % lim["wend"]))
+        log.info("Transporter firmware %s can write 0x%X..0x%X: OK", lim["tag"] or "(no tag)",
+                 lim["wmin"], lim["wend"] - 1)
     if not write:
         log.info("DRY RUN: nothing written (add --write to write %d sector%s)",
                  len(plan.write), "" if len(plan.write) == 1 else "s")
@@ -1394,17 +1509,17 @@ def restore_session(t: Transporter, plan: Plan, args, write: bool, confirm=None)
         "  %-9s %s" % (plan.what.lower(), plan.pkg.path.name),
         "  identity  %s = %s" % (plan.pkg.identity or "(none)", plan.pkg.description),
         "  sectors   %d of 4 KiB in 0x%X..0x%X (head 0x0000-0x3FFF never written)"
-        % (len(plan.write), APP_START, APP_END - 1),
+        % (len(plan.write), APP_START, plan.end - 1),
         "  --ref     %s" % plan.ref_path,
         "",
     ], "WRITE")
 
-    expect = now[:HEAD_END] + plan.img[HEAD_END:APP_END] + now[APP_END:]
+    expect = now[:HEAD_END] + plan.img[HEAD_END:plan.end] + now[plan.end:]
     log.info("Writing %d sectors. Do not switch anything off now.", len(plan.write))
     prog = fu.Progress("Writing", len(plan.write))
     try:
         for x in plan.write:
-            reply = t.write_sector(x, plan.img[x:x + SECTOR])
+            reply = t.write_sector(x, plan.img[x:x + SECTOR], plan.end)
             log.debug("sector 0x%05X: %s", x, reply or "no reply")
             if reply != "OK":
                 prog.close()
@@ -2339,6 +2454,9 @@ def build_parser():
     p.add_argument("--yes", action="store_true", help="skip the typed WRITE confirmation")
     p.add_argument("--verify-v15", action="store_true",
                    help="refuse anything but the verified official V15")
+    p.add_argument("--verify-v16", action="store_true",
+                   help="refuse anything but the verified official V16 (only for a unit with "
+                        "the stock V16 boot head; with --verify-v15: either)")
     p = sp("recover", "info + dump + analyse + restore plan + confirmation + write + verify")
     p.add_argument("package", nargs="?",
                    help="the .fwsc (default: the official V15 found next to you / the script)")

@@ -10,7 +10,7 @@ python -m PyInstaller --noconfirm --clean --windowed --onedir --name "FM-1 Unbri
   --distpath "$root\dist" --workpath $work --specpath $work --paths $tool `
   --hidden-import fm1_transporter_recover --hidden-import fm1_unbrick `
   --hidden-import serial.tools.list_ports `
-  --add-data "$tool\transporter\fm1_transporter-a632d92-placeholder.uf2;transporter" `
+  --add-data "$tool\transporter\fm1_transporter-a632d92-v16-placeholder.uf2;transporter" `
   --add-data "$tool\transporter\placeholder_loader.pattern;transporter" `
   "$root\app\fm1_unbrick_app.pyw"
 if ($LASTEXITCODE) { throw "PyInstaller failed" }

@@ -2,7 +2,8 @@
 fm1_transporter_recover.py (Raspberry Pi Pico as the FM-1 Transporter).
 
 Each button runs one command of the tool and shows its output. Nothing is ever
-written to the FM-1 except by the "Write V15" button, after a typed WRITE.
+written to the FM-1 except by the "Write" button (V15 or V16, whichever matches the
+FM-1's own boot code), after a typed WRITE.
 """
 import os
 import re
@@ -57,11 +58,21 @@ TOOL = TOOL_DIR / "fm1_transporter_recover.py"
 UF2 = DATA / "fm1_transporter.uf2"
 JL_DIR = DATA / "jl-uboot-tool"
 DEFAULT_V15 = DATA / "V15-FM-1.fwsc"
+DEFAULT_V16 = DATA / "V16-FM-1.fwsc"
 BACKUPS = DATA / "backups"
 LOGS = DATA / "logs"
 WORK_DIR = DATA
 V15_SHA = "db1642b2b6fa5c2cccb11ffd13878068bb28601678d3644049f99dc40e7edb8a"
 V15_URL = "https://github.com/Quixotic7/FM1Backups/raw/HEAD/V15-FM-1.fwsc"
+V16_SHA = "d017fb65e70aca97ee29d944470c3515a74581df5c0576bf70de917c7b2b61d5"
+V16_URL = "https://github.com/Quixotic7/FM1Backups/raw/HEAD/V16-FM-1.fwsc"
+# The FM-1's own boot code (0x0000-0x3FFF, never written): it decides V15 or V16.
+HEAD_SHA = {
+    "d9f43191777656de01c7bed4f9e9ba2e34e94832c5d2ed02c3fc7ab7a6d9bd67": "V15",
+    "8f5228c2d6ea2068838ef4916f946bea877d14b07e6cfca49e41957f4c7b234f": "V16",
+}
+# sha256 of the Pico firmware this version builds in Prepare (V16-capable FM1_BSR build).
+UF2_SHA = "de830b8eb91eef9b1ec903ae538fb10ae5ac5415c345b619a651a7f0adb46368"
 REPO_URL = "https://github.com/Swamp82/FM1_BSR"
 SPONSOR_URL = "https://github.com/sponsors/Swamp82"
 
@@ -84,7 +95,7 @@ MILESTONES = [
 
 STEPS = [
     ("0  Prepare (first time only)",
-     "Downloads the official V15 firmware (from Quixotic7/FM1Backups) and JieLi's loader "
+     "Downloads the official V15 and V16 firmware (from Quixotic7/FM1Backups) and JieLi's loader "
      "(from kagaimiq/jl-uboot-tool), checks their fingerprints and builds the Pico firmware. "
      "Needs internet once."),
     ("1  Flash the board",
@@ -102,14 +113,15 @@ STEPS = [
      "Reads the whole 1 MB flash twice and checks both reads match. Keep this file: it is "
      "your FM-1's own data."),
     ("5  Dry run",
-     "Compares the official V15 with your backup and shows what would be written. "
-     "Writes nothing."),
-    ("6  Write V15",
-     "Writes only the 143 firmware sectors, checks each one, then reads everything back. "
-     "About a minute. Do not touch the wires or the switch."),
+     "The backup shows which boot code your FM-1 has: V15 or V16. The app then uses the "
+     "matching official firmware (V16 boot code + V15 firmware = black screen). Compares it "
+     "with your backup and shows what would be written. Writes nothing."),
+    ("6  Write V15 / V16",
+     "Writes only the firmware sectors (V15: up to 143, V16: up to 165), checks each one, "
+     "then reads everything back. About a minute. Do not touch the wires or the switch."),
     ("7  Finish",
-     "Switch the FM-1 off, remove the three wires, switch it on. It should boot V15. "
-     "Update to V16 later the normal way, on a full battery."),
+     "Switch the FM-1 off, remove the three wires, switch it on. It should boot the "
+     "firmware that was written. Later updates: the normal way, on a full battery."),
 ]
 
 # Supported Transporter boards (any RP2040; NOT the RP2350 / Pico 2).
@@ -179,6 +191,7 @@ class App(tk.Tk):
         self.configure(bg=BG)
         self.proc = None
         self.v15 = DEFAULT_V15 if DEFAULT_V15.exists() else None
+        self.v16 = DEFAULT_V16 if DEFAULT_V16.exists() else None
         self.last_dump = self.newest_dump()
         self.dry_ok = False
         self.build()
@@ -276,7 +289,7 @@ class App(tk.Tk):
             ("info", "3  Connect FM-1", "Go.TButton", self.do_info),
             ("dump", "4  Back up", "TButton", self.do_dump),
             ("dry", "5  Dry run", "TButton", self.do_dry),
-            ("write", "6  Write V15", "Danger.TButton", self.do_write),
+            ("write", "6  Write firmware", "Danger.TButton", self.do_write),
         ]:
             b = ttk.Button(bar, text=label, style=style, command=cmd)
             b.pack(side="left", padx=(0, 6), pady=(0, 4))
@@ -296,7 +309,7 @@ class App(tk.Tk):
         self.files = tk.Label(info, text="", bg=BG, fg=MUTED, font=("Segoe UI", 9),
                               anchor="w", justify="left")
         self.files.pack(fill="x")
-        ttk.Button(info, text="Choose V15 file...", command=self.pick_v15).pack(
+        ttk.Button(info, text="Choose firmware file...", command=self.pick_v15).pack(
             anchor="w", pady=(4, 0))
 
         # log
@@ -405,15 +418,20 @@ class App(tk.Tk):
         return bins[-1] if bins else None
 
     def refresh(self):
-        self.files.configure(text="V15 file:  %s\nBackup:    %s" % (
-            self.v15 or "not chosen", self.last_dump or "none yet (step 4)"))
+        kind = self.target()
+        self.files.configure(text="V15 file:  %s\nV16 file:  %s\nBackup:    %s%s" % (
+            self.v15 or "not chosen", self.v16 or "not downloaded (step 0)",
+            self.last_dump or "none yet (step 4)",
+            "\nThis FM-1 has %s boot code: steps 5 and 6 use %s." % (kind, kind)
+            if kind else ""))
+        self.btns["write"].configure(text="6  Write %s" % (kind or "firmware"))
         busy = self.proc is not None
         for k, b in self.btns.items():
             b.state(["disabled"] if busy else ["!disabled"])
         if not busy:
             if not UF2.exists():
                 self.btns["flash"].state(["disabled"])
-            if not self.v15:
+            if not self.package():
                 self.btns["dry"].state(["disabled"])
                 self.btns["write"].state(["disabled"])
             if not self.last_dump:
@@ -422,6 +440,36 @@ class App(tk.Tk):
             if not self.dry_ok:
                 self.btns["write"].state(["disabled"])
         self.stop_btn.state(["!disabled"] if busy else ["disabled"])
+
+    @staticmethod
+    def head_kind(path):
+        """'V15', 'V16' or None: the boot code in a full backup."""
+        if not path:
+            return None
+        import hashlib
+        try:
+            with open(path, "rb") as f:
+                head = f.read(0x4000)
+        except OSError:
+            return None
+        return HEAD_SHA.get(hashlib.sha256(head).hexdigest())
+
+    def target(self):
+        """Which official firmware fits the FM-1 in the newest backup."""
+        return self.head_kind(self.last_dump)
+
+    def package(self):
+        """The .fwsc for steps 5/6: V16 for a V16-boot-code FM-1, else V15."""
+        return self.v16 if self.target() == "V16" else self.v15
+
+    def check_uf2(self):
+        """Warn when the Pico firmware file is from an older app version (V15 only)."""
+        if not UF2.exists():
+            return
+        import hashlib
+        if hashlib.sha256(UF2.read_bytes()).hexdigest() != UF2_SHA:
+            self.say("This app version has new Pico firmware (it can also write V16). Click "
+                     "'0  Prepare' and then '1  Flash board' again before step 3.", "warn")
 
     def say(self, text, tag="me"):
         self.log.insert("end", text + "\n", tag)
@@ -442,31 +490,44 @@ class App(tk.Tk):
             self.say("pyserial is not installed. Run:  python -m pip install --user pyserial",
                      "bad")
             ok = False
-        if ok and not (UF2.exists() and self.v15):
-            self.say("First time? Click '0  Prepare' (needs internet once).", "warn")
+        if ok and not (UF2.exists() and self.v15 and self.v16):
+            self.say("First time, or new version? Click '0  Prepare' (needs internet once).",
+                     "warn")
+        self.check_uf2()
         self.say("FM-1 Unbrick ready. Python %s" % sys.version.split()[0], "me")
         self.say("Backups go to: %s" % BACKUPS, "me")
         self.check_v15()
+        if self.target():
+            self.say("Newest backup: this FM-1 has %s boot code, so steps 5 and 6 use the "
+                     "official %s." % (self.target(), self.target()), "me")
         self.set_status("Ready. Start at step 1 if the Pico is new, otherwise step 3."
                         if ok else "Something is missing - see the log.",
                         FG if ok else "#a11")
 
     def check_v15(self):
-        if not self.v15:
-            return
         import hashlib
-        h = hashlib.sha256(Path(self.v15).read_bytes()).hexdigest()
-        if h == V15_SHA:
-            self.say("V15 file checked: official V15 (sha256 %s...)" % h[:16], "good")
-        else:
-            self.say("WARNING: %s is NOT the official V15 (sha256 %s...). The tool will refuse "
-                     "it; choose the right file." % (self.v15.name, h[:16]), "bad")
+        for name, path, want in (("V15", self.v15, V15_SHA), ("V16", self.v16, V16_SHA)):
+            if not path:
+                continue
+            h = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+            if h == want:
+                self.say("%s file checked: official %s (sha256 %s...)" % (name, name, h[:16]),
+                         "good")
+            else:
+                self.say("WARNING: %s is NOT the official %s (sha256 %s...). The tool will "
+                         "refuse it; choose the right file." % (Path(path).name, name, h[:16]),
+                         "bad")
 
     def pick_v15(self):
-        p = filedialog.askopenfilename(title="Choose the official V15 FM-1.fwsc",
+        p = filedialog.askopenfilename(title="Choose the official V15 or V16 FM-1 .fwsc",
                                        filetypes=[("FM-1 firmware", "*.fwsc"), ("All", "*.*")])
         if p:
-            self.v15 = Path(p)
+            import hashlib
+            h = hashlib.sha256(Path(p).read_bytes()).hexdigest()
+            if h == V16_SHA:
+                self.v16 = Path(p)
+            else:
+                self.v15 = Path(p)
             self.dry_ok = False
             self.check_v15()
             self.refresh()
@@ -559,7 +620,7 @@ class App(tk.Tk):
         if self.proc:
             return
         self.btns["prep"].state(["disabled"])
-        self.set_status("Downloading the official V15 ...", ACCENT)
+        self.set_status("Downloading the official V15 and V16 ...", ACCENT)
 
         def work():
             import hashlib
@@ -567,15 +628,18 @@ class App(tk.Tk):
             err = None
             try:
                 DEFAULT_V15.parent.mkdir(parents=True, exist_ok=True)
-                ok = (DEFAULT_V15.exists() and hashlib.sha256(
-                    DEFAULT_V15.read_bytes()).hexdigest() == V15_SHA)
-                if not ok:
-                    req = urllib.request.Request(V15_URL, headers={"User-Agent": "fm1-unbrick"})
-                    data = urllib.request.urlopen(req, timeout=60).read()
-                    h = hashlib.sha256(data).hexdigest()
-                    if h != V15_SHA:
-                        raise RuntimeError("downloaded V15 has the wrong fingerprint %s" % h)
-                    DEFAULT_V15.write_bytes(data)
+                for name, dest, url, want in (("V15", DEFAULT_V15, V15_URL, V15_SHA),
+                                              ("V16", DEFAULT_V16, V16_URL, V16_SHA)):
+                    ok = (dest.exists() and hashlib.sha256(
+                        dest.read_bytes()).hexdigest() == want)
+                    if not ok:
+                        req = urllib.request.Request(url, headers={"User-Agent": "fm1-unbrick"})
+                        data = urllib.request.urlopen(req, timeout=60).read()
+                        h = hashlib.sha256(data).hexdigest()
+                        if h != want:
+                            raise RuntimeError("downloaded %s has the wrong fingerprint %s"
+                                               % (name, h))
+                        dest.write_bytes(data)
             except Exception as e:  # noqa: BLE001
                 err = e
             self.after(0, self.prepare_step2, err)
@@ -583,15 +647,18 @@ class App(tk.Tk):
 
     def prepare_step2(self, err):
         if err:
-            self.say("V15 download failed: %s" % err, "bad")
+            self.say("Firmware download failed: %s" % err, "bad")
             self.set_status("Prepare failed - check the internet connection.", "#a11")
             self.refresh()
             return
         self.v15 = DEFAULT_V15
+        self.v16 = DEFAULT_V16
         self.check_v15()
 
         def done():
             self.say("Prepared. Pico firmware: %s" % UF2, "good")
+            self.say("If the board was flashed with an older version of this app, click "
+                     "'1  Flash board' again now (the new firmware can also write V16).", "warn")
         self.run(["setup", "--jl-dir", str(JL_DIR), "--uf2", str(UF2), "--yes"],
                  "Prepare", on_done=done)
 
@@ -644,9 +711,21 @@ class App(tk.Tk):
             self.last_dump = self.newest_dump()
             self.dry_ok = False
             self.say("Backup saved: %s" % self.last_dump, "good")
+            kind = self.target()
+            if kind == "V16":
+                self.say("This FM-1 has V16 boot code: steps 5 and 6 will write the official "
+                         "V16 (V15 firmware does not start on V16 boot code).", "warn")
+            elif kind == "V15":
+                self.say("This FM-1 has V15 boot code: steps 5 and 6 write the official V15.",
+                         "me")
+            else:
+                self.say("This FM-1's boot code is neither the stock V15 nor V16 one: the tool "
+                         "will tell you in step 5 what it can do.", "warn")
         self.run(args, "Back up", on_done=done, wait=180)
 
     def restore_args(self):
+        if self.target() == "V16":
+            return ["restore", str(self.v16), "--ref", str(self.last_dump), "--verify-v16"]
         return ["restore", str(self.v15), "--ref", str(self.last_dump), "--verify-v15"]
 
     def do_dry(self):
@@ -655,19 +734,22 @@ class App(tk.Tk):
         self.run(self.restore_args(), "Dry run", on_done=done, wait=180)
 
     def do_write(self):
+        kind = "V16" if self.target() == "V16" else "V15"
+        where = ("0x4000-0xA8FFF" if kind == "V16" else "0x4000-0x92FFF")
         txt = simpledialog.askstring(
-            "Write V15",
-            "This writes the official V15 firmware to the FM-1\n"
-            "(143 sectors, 0x4000-0x92FFF; boot head and your data are not touched).\n\n"
-            "Battery charged? Wires steady?\n\nType WRITE to continue:", parent=self)
+            "Write %s" % kind,
+            "This writes the official %s firmware to the FM-1\n"
+            "(%s; boot head, Bluetooth data and sounds are not touched).\n\n"
+            "Battery charged? Wires steady?\n\nType WRITE to continue:" % (kind, where),
+            parent=self)
         if txt != "WRITE":
             self.say("Write cancelled.", "warn")
             return
 
         def done():
-            messagebox.showinfo("Done", "V15 is written and verified.\n\nSwitch the FM-1 off, "
-                                "remove the three wires, and switch it on.")
-        self.run(self.restore_args() + ["--write", "--yes"], "Write V15", on_done=done,
+            messagebox.showinfo("Done", "%s is written and verified.\n\nSwitch the FM-1 off, "
+                                "remove the three wires, and switch it on." % kind)
+        self.run(self.restore_args() + ["--write", "--yes"], "Write %s" % kind, on_done=done,
                  wait=180)
 
 

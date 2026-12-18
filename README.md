@@ -63,19 +63,43 @@ The RP2350 can't run the Transporter firmware; the app refuses it when you try t
 
 ## Steps (the app walks you through them)
 
-0. **Prepare** (first time, needs internet): downloads the official V15 firmware and
-   JieLi's loader, checks their fingerprints and builds the Pico firmware.
+0. **Prepare** (first time, needs internet): downloads the official V15 and V16 firmware
+   and JieLi's loader, checks their fingerprints and builds the Pico firmware.
 1. **Flash the board**: pick your board in the app, hold its BOOT/BOOTSEL button while
    plugging it in (a drive `RPI-RP2` appears), click the button. Only needed once.
 2. **Wire it** as the app's picture shows for your board, FM-1 switched **off**.
 3. **Connect FM-1**: click, *then* switch the FM-1 on. It should report chip key `980F`.
    No answer? Switch the FM-1 off and on again while it waits.
 4. **Back up**: reads the whole 1 MB flash twice and checks both reads match. Keep it.
-5. **Dry run**: shows exactly what would be written; writes nothing.
-6. **Write V15**: type `WRITE` to confirm. Writes only the 143 firmware sectors
-   (`0x4000–0x92FFF`), verifies each one, then reads everything back.
-7. Switch off, remove the wires, switch on: the FM-1 boots stock V15. Update to newer
-   firmware afterwards the normal way, **on a full battery**.
+5. **Dry run**: shows exactly what would be written; writes nothing. The backup tells the
+   app which boot code the FM-1 has, and it picks the matching firmware (see below).
+6. **Write V15 / V16**: type `WRITE` to confirm. Writes only the firmware sectors
+   (V15: `0x4000–0x92FFF`, V16: `0x4000–0xA8FFF`), verifies each one, then reads
+   everything back.
+7. Switch off, remove the wires, switch on: the FM-1 boots stock firmware. Update
+   afterwards the normal way, **on a full battery**.
+
+### V15 or V16?
+
+The first 16 KB of the flash (the boot code) is never written by this method, and it
+differs between V15 and V16. An FM-1 that was ever updated to V16 has the **V16 boot code**,
+and V15 firmware does not start on it: the screen stays black. Since v1.2.0 the app reads
+the boot code from your backup and writes the official firmware that matches it:
+
+| Boot code in the backup | Firmware written |
+|---|---|
+| stock V15 (`d9f43191…`) | official V15 |
+| stock V16 (`8f5228c2…`) | official V16 (needs the v1.2.0 Pico firmware) |
+| anything else | nothing: the tool explains why |
+
+**Updated from an older version of the app?** Click **Prepare** and **Flash board**
+again: the board needs the new firmware to write V16. The app reminds you.
+
+The V16-capable Pico firmware is the same FM-1 Transporter build with one change: its
+hard write limit is `0xA8FFF` (the end of V16) instead of `0x92FFF`, plus a `limits`
+command so the app can check which firmware the board runs. Everything above `0xA8FFF`
+(Bluetooth data, voices, settings) still can't be written, and the head never is. Source
+patch and build notes: [firmware/](firmware/).
 
 Backups and logs are saved in `Documents\FM-1 Unbrick`.
 
@@ -97,14 +121,15 @@ A step-by-step illustrated guide is in [docs/guide.html](docs/guide.html).
 | "Reset" under *Other devices* in Device Manager | Harmless: an extra interface of the board's firmware |
 | "Pico 2 / RP2350 not supported" | Use an RP2040 board (Pico, Pico W, XIAO RP2040, RP2040-Zero) |
 | "Already open" message | Only one app window at a time: two copies would fight over the board |
-| V16 refused | Expected: V16 doesn't fit the area this method can write. Restore V15, then update normally |
+| "cannot write V16" | The board runs firmware from an older app version: **Prepare**, then **Flash board** again |
+| "V15 firmware does not start with it" | The FM-1 has V16 boot code: the app uses V16 automatically after a fresh backup |
 
 ## Build from source
 
 ```powershell
 pip install pyserial pyinstaller
 winget install JRSoftware.InnoSetup
-.\build.ps1 -Version 1.1.0     # -> dist\FM1-Unbrick-Setup.exe
+.\build.ps1 -Version 1.2.0     # -> dist\FM1-Unbrick-Setup.exe
 ```
 
 Or run the app directly: `python app\fm1_unbrick_app.pyw`.
