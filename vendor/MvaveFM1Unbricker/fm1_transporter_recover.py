@@ -789,7 +789,22 @@ def check_info(t: Transporter) -> str:
                              % "; ".join(problems))
     log.info("Chip key %s and flash %s (1 MiB): this is an FM-1 in UBOOT", EXPECTED_KEY,
              fields["id"])
+    report_board_firmware(t)
     return reply
+
+
+def report_board_firmware(t: Transporter):
+    """FM1_BSR: one line the app reads to know if the board can write V16."""
+    try:
+        lim = t.limits()
+    except fu.UnbrickError as e:
+        log.info("Board firmware: unknown (%s)", e)
+        return None
+    if lim and lim["wend"] >= V16_APP_END:
+        log.info("Board firmware: V16-capable (%s)", lim["tag"] or "no tag")
+    else:
+        log.info("Board firmware: original, writes V15 only")
+    return lim
 
 
 def ready(t: Transporter, args) -> dict:

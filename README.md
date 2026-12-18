@@ -92,8 +92,11 @@ the boot code from your backup and writes the official firmware that matches it:
 | stock V16 (`8f5228c2…`) | official V16 (needs the v1.2.0 Pico firmware) |
 | anything else | nothing: the tool explains why |
 
-**Updated from an older version of the app?** Click **Prepare** and **Flash board**
-again: the board needs the new firmware to write V16. The app reminds you.
+**Updated from an older version of the app?** Nothing to do by hand. On start the app
+prepares the new files by itself (internet once). If the backup shows V16 boot code and the
+board still runs the older firmware, the app offers to update the board: switch the FM-1
+off, click **Yes**, and the board restarts into the new firmware by itself (no BOOT button,
+wires can stay). Your backup stays valid; continue with **Dry run**.
 
 The V16-capable Pico firmware is the same FM-1 Transporter build with one change: its
 hard write limit is `0xA8FFF` (the end of V16) instead of `0x92FFF`, plus a `limits`
@@ -121,7 +124,7 @@ A step-by-step illustrated guide is in [docs/guide.html](docs/guide.html).
 | "Reset" under *Other devices* in Device Manager | Harmless: an extra interface of the board's firmware |
 | "Pico 2 / RP2350 not supported" | Use an RP2040 board (Pico, Pico W, XIAO RP2040, RP2040-Zero) |
 | "Already open" message | Only one app window at a time: two copies would fight over the board |
-| "cannot write V16" | The board runs firmware from an older app version: **Prepare**, then **Flash board** again |
+| "cannot write V16" | The board runs firmware from an older app version: accept the app's offer to update it (or click **Flash board**) |
 | "V15 firmware does not start with it" | The FM-1 has V16 boot code: the app uses V16 automatically after a fresh backup |
 
 ## Build from source

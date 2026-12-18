@@ -194,6 +194,8 @@ class App(tk.Tk):
         self.v16 = DEFAULT_V16 if DEFAULT_V16.exists() else None
         self.last_dump = self.newest_dump()
         self.dry_ok = False
+        self.board_old = None       # True: the board runs the original (V15-only) firmware
+        self.after_prepare = None   # called after a successful Prepare
         self.build()
         self.refresh()
         self.preflight()
@@ -462,14 +464,51 @@ class App(tk.Tk):
         """The .fwsc for steps 5/6: V16 for a V16-boot-code FM-1, else V15."""
         return self.v16 if self.target() == "V16" else self.v15
 
-    def check_uf2(self):
-        """Warn when the Pico firmware file is from an older app version (V15 only)."""
+    @staticmethod
+    def uf2_current():
         if not UF2.exists():
-            return
+            return False
         import hashlib
-        if hashlib.sha256(UF2.read_bytes()).hexdigest() != UF2_SHA:
-            self.say("This app version has new Pico firmware (it can also write V16). Click "
-                     "'0  Prepare' and then '1  Flash board' again before step 3.", "warn")
+        return hashlib.sha256(UF2.read_bytes()).hexdigest() == UF2_SHA
+
+    def check_uf2(self):
+        """After an update from an older version: redo Prepare by itself (the new Pico
+        firmware can also write V16; the board itself is updated when a V16 FM-1 needs it)."""
+        if UF2.exists() and (not self.uf2_current() or not DEFAULT_V16.exists()):
+            self.say("Updated app: preparing the new files (V16 firmware, new Pico firmware). "
+                     "Needs internet once.", "warn")
+            self.after(300, self.do_prepare)
+            return True
+        return False
+
+    def offer_board_update(self):
+        """The FM-1 needs V16 but the board runs the original firmware: update it in place
+        (1200-baud touch reboots it into BOOTSEL: no button)."""
+        if not messagebox.askyesno(
+                "Update the board firmware",
+                "This FM-1 has V16 boot code, so it needs the official V16 firmware.\n\n"
+                "Your board still runs the older firmware that can only write V15. "
+                "Update the board now? It takes about 20 seconds.\n\n"
+                "1. Switch the FM-1 OFF (the wires can stay connected).\n"
+                "2. Leave the board plugged into this PC: it restarts by itself, "
+                "no button needed.\n\nUpdate now?", parent=self):
+            self.say("Board not updated: step 5/6 cannot write V16 with the old board firmware.",
+                     "warn")
+            return
+        if not self.uf2_current():
+            self.after_prepare = self.flash_board_update
+            self.do_prepare()
+        else:
+            self.flash_board_update()
+
+    def flash_board_update(self):
+        def done():
+            self.board_old = False
+            self.say("Board updated. Now click '5  Dry run' and switch the FM-1 ON while it "
+                     "waits (your backup stays valid).", "good")
+            messagebox.showinfo("Board updated", "The board now runs the new firmware.\n\n"
+                                "Click '5  Dry run', then switch the FM-1 ON while it waits.")
+        self.run(["flash-xiao", str(UF2)], "Update the board", on_done=done)
 
     def say(self, text, tag="me"):
         self.log.insert("end", text + "\n", tag)
@@ -493,16 +532,17 @@ class App(tk.Tk):
         if ok and not (UF2.exists() and self.v15 and self.v16):
             self.say("First time, or new version? Click '0  Prepare' (needs internet once).",
                      "warn")
-        self.check_uf2()
+        auto = self.check_uf2()
         self.say("FM-1 Unbrick ready. Python %s" % sys.version.split()[0], "me")
         self.say("Backups go to: %s" % BACKUPS, "me")
         self.check_v15()
         if self.target():
             self.say("Newest backup: this FM-1 has %s boot code, so steps 5 and 6 use the "
                      "official %s." % (self.target(), self.target()), "me")
-        self.set_status("Ready. Start at step 1 if the Pico is new, otherwise step 3."
-                        if ok else "Something is missing - see the log.",
-                        FG if ok else "#a11")
+        if not auto:
+            self.set_status("Ready. Start at step 1 if the Pico is new, otherwise step 3."
+                            if ok else "Something is missing - see the log.",
+                            FG if ok else "#a11")
 
     def check_v15(self):
         import hashlib
@@ -584,6 +624,10 @@ class App(tk.Tk):
             self.progress.configure(value=int(m.group(1)))
             self.set_status(line.strip(), ACCENT)
             return
+        if "Board firmware: original" in line:
+            self.board_old = True
+        elif "Board firmware: V16-capable" in line:
+            self.board_old = False
         low = line.lower()
         tag = None
         if any(w in low for w in ("error", "fail", "refus", "differ", "!!!")):
@@ -609,6 +653,8 @@ class App(tk.Tk):
         else:
             self.say("=== %s: stopped (exit code %s) ===" % (title, rc), "bad")
             self.set_status("%s did not finish - read the red lines above." % title, "#a11")
+            if self.board_old and self.target() == "V16" and title in ("Dry run", "Write V16"):
+                self.after(200, self.offer_board_update)
         self.refresh()
 
     def stop(self):
@@ -647,6 +693,7 @@ class App(tk.Tk):
 
     def prepare_step2(self, err):
         if err:
+            self.after_prepare = None
             self.say("Firmware download failed: %s" % err, "bad")
             self.set_status("Prepare failed - check the internet connection.", "#a11")
             self.refresh()
@@ -655,10 +702,12 @@ class App(tk.Tk):
         self.v16 = DEFAULT_V16
         self.check_v15()
 
+        then, self.after_prepare = self.after_prepare, None
+
         def done():
             self.say("Prepared. Pico firmware: %s" % UF2, "good")
-            self.say("If the board was flashed with an older version of this app, click "
-                     "'1  Flash board' again now (the new firmware can also write V16).", "warn")
+            if then:
+                self.after(200, then)
         self.run(["setup", "--jl-dir", str(JL_DIR), "--uf2", str(UF2), "--yes"],
                  "Prepare", on_done=done)
 
@@ -679,7 +728,9 @@ class App(tk.Tk):
         b = BOARDS.get(self.board_var.get(), BOARDS[DEFAULT_BOARD])
         if not messagebox.askokcancel(
                 "Flash the board",
-                "Board: %s\n\n%s\n\nThe FM-1 must NOT be connected for this.\n\nReady?"
+                "Board: %s\n\n%s\n\n(Board already flashed by this app before? Then "
+                "just leave it plugged in: it restarts by itself, no button needed.)\n\n"
+                "The FM-1 must be switched OFF for this.\n\nReady?"
                 % (self.board_var.get(), b["boot"])):
             return
         d = self.rp2350_drive()
@@ -715,6 +766,8 @@ class App(tk.Tk):
             if kind == "V16":
                 self.say("This FM-1 has V16 boot code: steps 5 and 6 will write the official "
                          "V16 (V15 firmware does not start on V16 boot code).", "warn")
+                if self.board_old:
+                    self.after(200, self.offer_board_update)
             elif kind == "V15":
                 self.say("This FM-1 has V15 boot code: steps 5 and 6 write the official V15.",
                          "me")
@@ -729,6 +782,10 @@ class App(tk.Tk):
         return ["restore", str(self.v15), "--ref", str(self.last_dump), "--verify-v15"]
 
     def do_dry(self):
+        if self.target() == "V16" and self.board_old:
+            self.offer_board_update()
+            return
+
         def done():
             self.dry_ok = True
         self.run(self.restore_args(), "Dry run", on_done=done, wait=180)
