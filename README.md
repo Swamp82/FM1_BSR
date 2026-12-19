@@ -81,28 +81,38 @@ The RP2350 can't run the Transporter firmware; the app refuses it when you try t
 
 ### V15 or V16?
 
-The first 16 KB of the flash (the boot code) is never written by this method, and it
-differs between V15 and V16. An FM-1 that was ever updated to V16 has the **V16 boot code**,
-and V15 firmware does not start on it: the screen stays black. Since v1.2.0 the app reads
-the boot code from your backup and writes the official firmware that matches it:
+The first 16 KB of the flash is the boot code, and it differs between V15 and V16. An FM-1
+that was ever updated to V16 has the **V16 boot code**, and V15 firmware does not start on
+it: the screen stays black. Since v1.2.0 the app reads the boot code from your backup and
+writes the official firmware that matches it:
 
 | Boot code in the backup | Firmware written |
 |---|---|
 | stock V15 (`d9f43191…`) | official V15 |
 | stock V16 (`8f5228c2…`) | official V16 (needs the v1.2.0 Pico firmware) |
-| anything else | nothing: the tool explains why |
+| anything else (e.g. m-bootloader from M-Flasher) | official V15, and, if you agree, the stock V15 boot code (v1.3.0+) |
+
+**Foreign boot code (v1.3.0+).** If the boot code is neither stock one, the app asks after
+the backup whether to put the stock V15 boot code back. If you agree, steps 5 and 6 write
+the V15 firmware where it differs and then the 4 boot code sectors (sector 0 last), each
+checked, then a full read-back. The board firmware writes boot code only if it is
+byte-for-byte the stock V15 or V16 one. The FM-1 then starts like a factory unit; an
+m-bootloader that was there is gone (M-Flasher can install it again). Your backup keeps the
+old boot code. If the FM-1 still reaches m-bootloader (hold PLAY at power-on), try that
+first.
 
 **Updated from an older version of the app?** Nothing to do by hand. On start the app
-prepares the new files by itself (internet once). If the backup shows V16 boot code and the
-board still runs the older firmware, the app offers to update the board: switch the FM-1
+prepares the new files by itself (internet once). If the backup shows V16 or foreign boot code
+and the board runs older firmware, the app offers to update the board: switch the FM-1
 off, click **Yes**, and the board restarts into the new firmware by itself (no BOOT button,
 wires can stay). Your backup stays valid; continue with **Dry run**.
 
-The V16-capable Pico firmware is the same FM-1 Transporter build with one change: its
-hard write limit is `0xA8FFF` (the end of V16) instead of `0x92FFF`, plus a `limits`
-command so the app can check which firmware the board runs. Everything above `0xA8FFF`
-(Bluetooth data, voices, settings) still can't be written, and the head never is. Source
-patch and build notes: [firmware/](firmware/).
+The app's Pico firmware is the FM-1 Transporter build with three changes: its hard write
+limit is `0xA8FFF` (the end of V16) instead of `0x92FFF`; a separate command that writes
+the boot code only when it is the stock V15 or V16 boot code; and a `limits` command so the
+app can check which firmware the board runs. Everything above `0xA8FFF` (Bluetooth data,
+voices, settings) still can't be written. Source patch and build notes:
+[firmware/](firmware/).
 
 Backups and logs are saved in `Documents\FM-1 Unbrick`.
 
@@ -126,13 +136,15 @@ A step-by-step illustrated guide is in [docs/guide.html](docs/guide.html).
 | "Already open" message | Only one app window at a time: two copies would fight over the board |
 | "cannot write V16" | The board runs firmware from an older app version: accept the app's offer to update it (or click **Flash board**) |
 | "V15 firmware does not start with it" | The FM-1 has V16 boot code: the app uses V16 automatically after a fresh backup |
+| Black screen, firmware already V15, "head is not a known stock boot head" | Foreign boot code (often m-bootloader): accept the app's offer to restore the stock boot code (v1.3.0+) |
+| "cannot write the boot head" | The board runs firmware from an older app version: accept the app's offer to update it |
 
 ## Build from source
 
 ```powershell
 pip install pyserial pyinstaller
 winget install JRSoftware.InnoSetup
-.\build.ps1 -Version 1.2.0     # -> dist\FM1-Unbrick-Setup.exe
+.\build.ps1 -Version 1.3.0     # -> dist\FM1-Unbrick-Setup.exe
 ```
 
 Or run the app directly: `python app\fm1_unbrick_app.pyw`.

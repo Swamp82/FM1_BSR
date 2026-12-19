@@ -1,0 +1,178 @@
+diff --git a/src/jieli_uboot.c b/src/jieli_uboot.c
+index 4296abb..0c75c65 100644
+--- a/src/jieli_uboot.c
++++ b/src/jieli_uboot.c
+@@ -219,12 +219,49 @@ bool jl_flash_read(uint32_t addr, uint16_t len, uint8_t *buf) {
+     return true;
+ }
+ 
++static bool flash_write_sector_raw(uint32_t addr, const uint8_t *data);
++
+ bool jl_flash_write_sector(uint32_t addr, const uint8_t *data) {
+     if (addr < JL_WRITE_MIN || addr >= JL_WRITE_END || (addr % JL_SECTOR_SIZE)) {
+         dlog("JL: write to %06lX refused (allowed: %06X-%06X, 4 KiB aligned)",
+              (unsigned long)addr, JL_WRITE_MIN, JL_WRITE_END);
+         return false;
+     }
++    return flash_write_sector_raw(addr, data);
++}
++
++// FM1_BSR: CRC32 (zlib) of the four 4 KiB sectors of the stock boot heads, from the
++// official packages (V15 head sha256 d9f43191..., V16 head sha256 8f5228c2...).
++static const uint32_t stock_head_crc[2][JL_HEAD_END / JL_SECTOR_SIZE] = {
++    {0x0F786DBAu, 0xAD33C114u, 0xAA160F5Eu, 0x82E6A86Bu},   // V15
++    {0xBD2B68C1u, 0x6A58F2BEu, 0x46272421u, 0xC56B1292u},   // V16
++};
++
++static uint32_t zcrc32(const uint8_t *p, uint32_t len) {
++    uint32_t crc = 0xFFFFFFFFu;
++    while (len--) {
++        crc ^= *p++;
++        for (int b = 0; b < 8; b++) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1)));
++    }
++    return ~crc;
++}
++
++bool jl_stock_head_crc(uint32_t addr, uint32_t crc) {
++    if (addr >= JL_HEAD_END || (addr % JL_SECTOR_SIZE)) return false;
++    uint32_t i = addr / JL_SECTOR_SIZE;
++    return crc == stock_head_crc[0][i] || crc == stock_head_crc[1][i];
++}
++
++bool jl_flash_write_head_sector(uint32_t addr, const uint8_t *data) {
++    if (!jl_stock_head_crc(addr, zcrc32(data, JL_SECTOR_SIZE))) {
++        dlog("JL: head write to %06lX refused (not a stock V15/V16 head sector)",
++             (unsigned long)addr);
++        return false;
++    }
++    return flash_write_sector_raw(addr, data);
++}
++
++static bool flash_write_sector_raw(uint32_t addr, const uint8_t *data) {
+     if (!jl_ensure_loader()) return false;
+ 
+     uint8_t args[9];
+diff --git a/src/jieli_uboot.h b/src/jieli_uboot.h
+index d37ff73..f5c2218 100644
+--- a/src/jieli_uboot.h
++++ b/src/jieli_uboot.h
+@@ -7,8 +7,12 @@
+ // See docs/PROTOCOL.md. Core 1 only.
+ //
+ // Writes are limited to whole 4 KiB sectors inside the application area
+-// [JL_WRITE_MIN, JL_WRITE_END). Header/SPL/isd_config below 0x4000 and the
+-// device data from 0x93000 up are refused here, whatever the host asks.
++// [JL_WRITE_MIN, JL_WRITE_END). Header/SPL/isd_config below 0x4000 and
++// everything from 0xA9000 up (V16 settings, Bluetooth data, factory voices)
++// are refused here, whatever the host asks.
++// FM1_BSR: JL_WRITE_END is the end of the official V16 firmware (0xA8FFF), not
++// V15's 0x92FFF. The host writes 0x93000..0xA8FFF only to a unit whose boot head
++// is the verified stock V16 one; for V15 units it keeps the 0x93000 limit.
+ // Deliberately absent: block/chip erase, chip-key write. RAM writes exist only
+ // for the loader upload and the ROM-stage RAM-run calls below (RAM, never flash).
+ 
+@@ -19,7 +23,12 @@
+ #define JL_READ_MAX 4096        // largest READ_FLASH we issue (see jl_read_chunk)
+ #define JL_SECTOR_SIZE 0x1000
+ #define JL_WRITE_MIN 0x4000
+-#define JL_WRITE_END 0x93000
++#define JL_WRITE_END 0xA9000
++#define FM1BSR_FW_TAG "fm1bsr-2"
++// FM1_BSR: the boot head [0, JL_HEAD_END) is written only through `whead`, and only
++// with a sector that is byte-for-byte the stock V15 or V16 head (CRC32 table in
++// jieli_uboot.c); used to put the stock head back over a foreign one (m-bootloader).
++#define JL_HEAD_END 0x4000
+ 
+ typedef struct {
+     uint16_t chip_key;
+@@ -52,6 +61,12 @@ bool jl_flash_read(uint32_t addr, uint16_t len, uint8_t *buf);
+ // touches nothing) if addr is outside the writable area or misaligned.
+ bool jl_flash_write_sector(uint32_t addr, const uint8_t *data);
+ 
++// FM1_BSR: write one 4 KiB boot-head sector (0x0000..0x3FFF), only if its CRC32 is the
++// stock V15 or V16 head's for that address. Erase, program, read back.
++bool jl_flash_write_head_sector(uint32_t addr, const uint8_t *data);
++// FM1_BSR: true if `crc` is the stock V15 or V16 head sector at `addr`.
++bool jl_stock_head_crc(uint32_t addr, uint32_t crc);
++
+ // LoaderV2 RUN_APP: leave UBOOT and boot the installed firmware. No write.
+ bool jl_run_app(void);
+ 
+diff --git a/src/transporter_proto.c b/src/transporter_proto.c
+index 08b7e7f..5b12630 100644
+--- a/src/transporter_proto.c
++++ b/src/transporter_proto.c
+@@ -78,7 +78,7 @@ void fm1_proto_rx(const char *buf, unsigned len) {
+         }
+         if (req_pending) continue;      // one request at a time; drop extras
+         memcpy(req, rx_line, sizeof(req));
+-        if (!strncmp(rx_line, "wsec ", 5)) {
++        if (!strncmp(rx_line, "wsec ", 5) || !strncmp(rx_line, "whead ", 6)) {
+             sector_fill = 0;
+             rx_expect = JL_SECTOR_SIZE;
+             rx_binary = true;           // the request fires once 4 KiB arrived
+@@ -184,6 +184,26 @@ static void do_write_sector(uint32_t addr, uint32_t crc) {
+     tx_line(jl_flash_write_sector(addr, sector) ? "OK" : "ERR write");
+ }
+ 
++// FM1_BSR: whead <addr> <crc32>: write one boot-head sector (payload already received),
++// only a stock V15/V16 head sector (checked again in jl_flash_write_head_sector).
++static void do_write_head(uint32_t addr, uint32_t crc) {
++    uint32_t got = crc32_update(0, sector, JL_SECTOR_SIZE);
++    if (got != crc) {
++        tx_line("ERR crc %08lX", (unsigned long)got);
++        return;
++    }
++    if (addr >= JL_HEAD_END || (addr % JL_SECTOR_SIZE)) {
++        tx_line("ERR range");
++        return;
++    }
++    if (!jl_stock_head_crc(addr, got)) {
++        tx_line("ERR not-stock-head");
++        return;
++    }
++    dlog("PROTO: write head sector %06lX", (unsigned long)addr);
++    tx_line(jl_flash_write_head_sector(addr, sector) ? "OK" : "ERR write");
++}
++
+ static void do_read(uint32_t addr, uint32_t len) {
+     if (len == 0 || addr >= JL_FLASH_SIZE || len > JL_FLASH_SIZE - addr) {
+         tx_line("ERR range");
+@@ -346,6 +366,12 @@ void fm1_proto_poll(void) {
+         } else {
+             do_write_sector(strtoul(argv[1], NULL, 0), strtoul(argv[2], NULL, 16));
+         }
++    } else if (!strcmp(argv[0], "whead") && argc == 3) {
++        if (!fm1_host_uboot_ready()) {
++            tx_line("ERR no-uboot");
++        } else {
++            do_write_head(strtoul(argv[1], NULL, 0), strtoul(argv[2], NULL, 16));
++        }
+     } else if (!strcmp(argv[0], "memw") && argc == 4) {
+         if (!fm1_host_uboot_ready()) {
+             tx_line("ERR no-uboot");
+@@ -365,6 +391,11 @@ void fm1_proto_poll(void) {
+         } else {
+             do_jump(strtoul(argv[1], NULL, 0), strtoul(argv[2], NULL, 0));
+         }
++    } else if (!strcmp(argv[0], "limits")) {
++        // FM1_BSR: lets the host tell this build from the V15-only original
++        // (which answers ERR unknown).
++        tx_line("OK wmin=%X wend=%X tag=%s head=stock", JL_WRITE_MIN, JL_WRITE_END,
++                FM1BSR_FW_TAG);
+     } else {
+         tx_line("ERR unknown");
+     }
+diff --git a/src/transporter_proto.h b/src/transporter_proto.h
+index 865bd40..e98fc4c 100644
+--- a/src/transporter_proto.h
++++ b/src/transporter_proto.h
+@@ -17,7 +17,7 @@
+ //   wsec <addr> <crc32>\n <4096 raw bytes>
+ //                         -> OK | ERR <why>   (erase + write + read-back verify)
+ //
+-// Writes are accepted only for whole 4 KiB sectors in [0x4000, 0x93000);
++// Writes are accepted only for whole 4 KiB sectors in [0x4000, 0xA9000) (FM1_BSR V16 build);
+ // see jieli_uboot.h. No block/chip erase exists.
+ 
+ // core 0: feed bytes received on CDC 1; drain queued output to CDC 1.

@@ -219,7 +219,7 @@ python -m pip install --user pyserial
 python fm1_transporter_recover.py setup`)}
  <p>Then put the official <b>V15</b> firmware in the same folder as <code>V15-FM-1.fwsc</code>. It is kept at <a href="https://github.com/Quixotic7/FM1Backups">github.com/Quixotic7/FM1Backups</a>.</p>
  <div class="see"><b>You should see</b> <code>Setup complete</code>, with every fingerprint <code>OK</code>, and a new file <code>transporter\\fm1_transporter.uf2</code>.</div>
- <div class="warn"><b>V15 or V16?</b> An FM-1 that was ever on V16 has the V16 boot code, and V15 does not start on it. The FM-1 Unbrick app (v1.2.0+) reads the boot code from your backup and writes the matching official firmware, V15 or V16, using its V16-capable Pico firmware. The command-line wizard below writes V15 only.</div>`},
+ <div class="warn"><b>V15 or V16?</b> An FM-1 that was ever on V16 has the V16 boot code, and V15 does not start on it. The FM-1 Unbrick app (v1.2.0+) reads the boot code from your backup and writes the matching official firmware, V15 or V16, using its own Pico firmware. Boot code that is neither (for example m-bootloader): v1.3.0+ offers to put the stock V15 boot code back. The command-line wizard below writes V15 only.</div>`},
  {t:"Flash the Pico",b:`<ol><li>Hold <b>BOOTSEL</b> on the Pico and plug it into the PC. A drive called <b>RPI-RP2</b> appears.</li>
  <li>Copy <code>transporter\\fm1_transporter.uf2</code> onto that drive. The Pico reboots by itself.</li></ol>
  <div class="see"><b>You should see</b> two new COM ports in Device Manager (for example COM4 and COM5). An entry called <b>Reset</b> under Other devices is normal: it is an extra interface of the Pico with no driver.</div>
@@ -260,6 +260,7 @@ const trouble=[
  ["ERR info","The Pico runs a Transporter build without the JieLi loader inside (kurogedelic's plain release)","Flash transporter\\fm1_transporter.uf2 that setup built, which has the loader spliced in"],
  ["uboot=0 loader=1","An earlier session left the loader running in the chip's RAM","Run rekey, then switch the FM-1 off and on"],
  ["Refuses the .fwsc file","V15 on an FM-1 with V16 boot code, or V16 with the old Pico firmware","Use the FM-1 Unbrick app v1.2.0+: it picks V15/V16 from the backup; Prepare + Flash board again after updating"],
+ ["Black screen, firmware already V15","Foreign boot code (often m-bootloader), 'head is not a known stock boot head'","FM-1 Unbrick app v1.3.0+: accept its offer to restore the stock boot code"],
  ["No RPI-RP2 drive after flash-xiao","The automatic reset didn't work on this board","Hold BOOTSEL while plugging the Pico in, copy the .uf2 by hand"],
  ["Reset under Other devices","An extra interface of the Pico with no driver","Ignore it"]
 ];

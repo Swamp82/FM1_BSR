@@ -66,13 +66,15 @@ V15_SHA = "db1642b2b6fa5c2cccb11ffd13878068bb28601678d3644049f99dc40e7edb8a"
 V15_URL = "https://github.com/Quixotic7/FM1Backups/raw/HEAD/V15-FM-1.fwsc"
 V16_SHA = "d017fb65e70aca97ee29d944470c3515a74581df5c0576bf70de917c7b2b61d5"
 V16_URL = "https://github.com/Quixotic7/FM1Backups/raw/HEAD/V16-FM-1.fwsc"
-# The FM-1's own boot code (0x0000-0x3FFF, never written): it decides V15 or V16.
+# The FM-1's own boot code (0x0000-0x3FFF): it decides V15 or V16. It is written only to put
+# the stock V15 boot code back over a foreign one (m-bootloader), when the user agrees.
 HEAD_SHA = {
     "d9f43191777656de01c7bed4f9e9ba2e34e94832c5d2ed02c3fc7ab7a6d9bd67": "V15",
     "8f5228c2d6ea2068838ef4916f946bea877d14b07e6cfca49e41957f4c7b234f": "V16",
 }
-# sha256 of the Pico firmware this version builds in Prepare (V16-capable FM1_BSR build).
-UF2_SHA = "de830b8eb91eef9b1ec903ae538fb10ae5ac5415c345b619a651a7f0adb46368"
+# sha256 of the Pico firmware this version builds in Prepare (FM1_BSR build fm1bsr-2:
+# V16 and the stock boot code).
+UF2_SHA = "dd6a58d3913e1f42234bfc5b033e4f6dc6f7eadf87f372efb45526876459b0fe"
 REPO_URL = "https://github.com/Swamp82/FM1_BSR"
 SPONSOR_URL = "https://github.com/sponsors/Swamp82"
 
@@ -118,7 +120,9 @@ STEPS = [
      "with your backup and shows what would be written. Writes nothing."),
     ("6  Write V15 / V16",
      "Writes only the firmware sectors (V15: up to 143, V16: up to 165), checks each one, "
-     "then reads everything back. About a minute. Do not touch the wires or the switch."),
+     "then reads everything back. About a minute. Do not touch the wires or the switch. "
+     "Foreign boot code (e.g. m-bootloader): if you agree, the stock V15 boot code is put "
+     "back too (4 more sectors, written last)."),
     ("7  Finish",
      "Switch the FM-1 off, remove the three wires, switch it on. It should boot the "
      "firmware that was written. Later updates: the normal way, on a full battery."),
@@ -195,6 +199,8 @@ class App(tk.Tk):
         self.last_dump = self.newest_dump()
         self.dry_ok = False
         self.board_old = None       # True: the board runs the original (V15-only) firmware
+        self.board_head = None      # True: the board can write the stock boot code (fm1bsr-2)
+        self.fix_head = False       # the user agreed to put the stock V15 boot code back
         self.after_prepare = None   # called after a successful Prepare
         self.build()
         self.refresh()
@@ -425,8 +431,12 @@ class App(tk.Tk):
             self.v15 or "not chosen", self.v16 or "not downloaded (step 0)",
             self.last_dump or "none yet (step 4)",
             "\nThis FM-1 has %s boot code: steps 5 and 6 use %s." % (kind, kind)
-            if kind else ""))
-        self.btns["write"].configure(text="6  Write %s" % (kind or "firmware"))
+            if kind else "\nThis FM-1 has foreign boot code: steps 5 and 6 use V15%s." % (
+                " and put the stock boot code back" if self.fix_head else "")
+            if self.last_dump else ""))
+        self.btns["write"].configure(text="6  Write %s" % (
+            kind or ("V15 + boot code" if self.fix_head and self.foreign_head() else "V15")
+            if self.last_dump else "firmware"))
         busy = self.proc is not None
         for k, b in self.btns.items():
             b.state(["disabled"] if busy else ["!disabled"])
@@ -460,6 +470,39 @@ class App(tk.Tk):
         """Which official firmware fits the FM-1 in the newest backup."""
         return self.head_kind(self.last_dump)
 
+    def foreign_head(self):
+        """The newest backup has boot code that is neither stock V15 nor V16."""
+        return bool(self.last_dump) and self.target() is None
+
+    def needs_board_update(self):
+        if self.target() == "V16":
+            return bool(self.board_old)
+        if self.fix_head and self.foreign_head():
+            return self.board_head is False
+        return False
+
+    def offer_head_fix(self):
+        if messagebox.askyesno(
+                "Foreign boot code",
+                "This FM-1's boot code (0x0000-0x3FFF) is neither the stock V15 nor the "
+                "stock V16 one. It was probably replaced by M-Flasher (m-bootloader) or "
+                "custom firmware. With foreign boot code the official firmware may not "
+                "start: a black screen.\n\n"
+                "Put the stock V15 boot code back in steps 5 and 6? Only the 4 boot code "
+                "sectors are added, written last and checked. Your backup keeps the old "
+                "boot code. If it is m-bootloader, its recovery menu (PLAY at power-on) is "
+                "gone afterwards; M-Flasher can install it again later.\n\n"
+                "Restore the stock boot code?", parent=self):
+            self.fix_head = True
+            self.say("Steps 5 and 6 will also put the stock V15 boot code back.", "warn")
+            if self.needs_board_update():
+                self.after(200, self.offer_board_update)
+        else:
+            self.fix_head = False
+            self.say("Boot code left as it is: steps 5 and 6 only write the V15 firmware "
+                     "area.", "warn")
+        self.refresh()
+
     def package(self):
         """The .fwsc for steps 5/6: V16 for a V16-boot-code FM-1, else V15."""
         return self.v16 if self.target() == "V16" else self.v15
@@ -482,17 +525,20 @@ class App(tk.Tk):
         return False
 
     def offer_board_update(self):
-        """The FM-1 needs V16 but the board runs the original firmware: update it in place
-        (1200-baud touch reboots it into BOOTSEL: no button)."""
+        """The FM-1 needs V16 or the stock boot code, but the board runs older firmware:
+        update it in place (1200-baud touch reboots it into BOOTSEL: no button)."""
+        why = ("This FM-1 has V16 boot code, so it needs the official V16 firmware.\n\n"
+               "Your board still runs older firmware that can only write V15. "
+               if self.target() == "V16" else
+               "To put the stock boot code back, the board needs newer firmware than it "
+               "runs now. ")
         if not messagebox.askyesno(
                 "Update the board firmware",
-                "This FM-1 has V16 boot code, so it needs the official V16 firmware.\n\n"
-                "Your board still runs the older firmware that can only write V15. "
-                "Update the board now? It takes about 20 seconds.\n\n"
+                why + "Update the board now? It takes about 20 seconds.\n\n"
                 "1. Switch the FM-1 OFF (the wires can stay connected).\n"
                 "2. Leave the board plugged into this PC: it restarts by itself, "
                 "no button needed.\n\nUpdate now?", parent=self):
-            self.say("Board not updated: step 5/6 cannot write V16 with the old board firmware.",
+            self.say("Board not updated: steps 5/6 cannot do this with the old board firmware.",
                      "warn")
             return
         if not self.uf2_current():
@@ -504,6 +550,7 @@ class App(tk.Tk):
     def flash_board_update(self):
         def done():
             self.board_old = False
+            self.board_head = True
             self.say("Board updated. Now click '5  Dry run' and switch the FM-1 ON while it "
                      "waits (your backup stays valid).", "good")
             messagebox.showinfo("Board updated", "The board now runs the new firmware.\n\n"
@@ -625,9 +672,11 @@ class App(tk.Tk):
             self.set_status(line.strip(), ACCENT)
             return
         if "Board firmware: original" in line:
-            self.board_old = True
+            self.board_old, self.board_head = True, False
+        elif "Board firmware: V16- and boot-head-capable" in line:
+            self.board_old, self.board_head = False, True
         elif "Board firmware: V16-capable" in line:
-            self.board_old = False
+            self.board_old, self.board_head = False, False
         low = line.lower()
         tag = None
         if any(w in low for w in ("error", "fail", "refus", "differ", "!!!")):
@@ -653,7 +702,7 @@ class App(tk.Tk):
         else:
             self.say("=== %s: stopped (exit code %s) ===" % (title, rc), "bad")
             self.set_status("%s did not finish - read the red lines above." % title, "#a11")
-            if self.board_old and self.target() == "V16" and title in ("Dry run", "Write V16"):
+            if self.needs_board_update() and title.startswith(("Dry run", "Write")):
                 self.after(200, self.offer_board_update)
         self.refresh()
 
@@ -761,6 +810,7 @@ class App(tk.Tk):
         def done():
             self.last_dump = self.newest_dump()
             self.dry_ok = False
+            self.fix_head = False
             self.say("Backup saved: %s" % self.last_dump, "good")
             kind = self.target()
             if kind == "V16":
@@ -772,17 +822,21 @@ class App(tk.Tk):
                 self.say("This FM-1 has V15 boot code: steps 5 and 6 write the official V15.",
                          "me")
             else:
-                self.say("This FM-1's boot code is neither the stock V15 nor V16 one: the tool "
-                         "will tell you in step 5 what it can do.", "warn")
+                self.say("This FM-1's boot code is neither the stock V15 nor V16 one (for "
+                         "example m-bootloader).", "warn")
+                self.after(200, self.offer_head_fix)
         self.run(args, "Back up", on_done=done, wait=180)
 
     def restore_args(self):
         if self.target() == "V16":
             return ["restore", str(self.v16), "--ref", str(self.last_dump), "--verify-v16"]
-        return ["restore", str(self.v15), "--ref", str(self.last_dump), "--verify-v15"]
+        args = ["restore", str(self.v15), "--ref", str(self.last_dump), "--verify-v15"]
+        if self.fix_head and self.foreign_head():
+            args.append("--restore-head")
+        return args
 
     def do_dry(self):
-        if self.target() == "V16" and self.board_old:
+        if self.needs_board_update():
             self.offer_board_update()
             return
 
@@ -793,19 +847,25 @@ class App(tk.Tk):
     def do_write(self):
         kind = "V16" if self.target() == "V16" else "V15"
         where = ("0x4000-0xA8FFF" if kind == "V16" else "0x4000-0x92FFF")
+        head = kind == "V15" and self.fix_head and self.foreign_head()
         txt = simpledialog.askstring(
             "Write %s" % kind,
-            "This writes the official %s firmware to the FM-1\n"
-            "(%s; boot head, Bluetooth data and sounds are not touched).\n\n"
-            "Battery charged? Wires steady?\n\nType WRITE to continue:" % (kind, where),
+            ("This writes the official %s firmware to the FM-1\n"
+             "(%s; boot head, Bluetooth data and sounds are not touched).\n\n" % (kind, where)
+             if not head else
+             "This writes the official V15 firmware where it differs (%s)\n"
+             "AND puts the stock V15 boot code back (0x0000-0x3FFF, written last).\n"
+             "Bluetooth data and sounds are not touched.\n\n" % where) +
+            "Battery charged? Wires steady?\n\nType WRITE to continue:",
             parent=self)
         if txt != "WRITE":
             self.say("Write cancelled.", "warn")
             return
 
         def done():
-            messagebox.showinfo("Done", "%s is written and verified.\n\nSwitch the FM-1 off, "
-                                "remove the three wires, and switch it on." % kind)
+            messagebox.showinfo("Done", "%s%s is written and verified.\n\nSwitch the FM-1 "
+                                "off, remove the three wires, and switch it on."
+                                % (kind, " and the stock boot code" if head else ""))
         self.run(self.restore_args() + ["--write", "--yes"], "Write %s" % kind, on_done=done,
                  wait=180)
 

@@ -109,14 +109,20 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 TRANSPORTER_DIR = SCRIPT_DIR / "transporter"
 # FM1_BSR: built from a632d92 plus firmware/fm1bsr-v16.patch (write limit 0xA9000 for V16,
 # `limits` command); same pico-sdk 2.2.0 / Arm GNU 14.2.Rel1 / seeed_xiao_rp2040 build.
-PLACEHOLDER_UF2 = TRANSPORTER_DIR / "fm1_transporter-a632d92-v16-placeholder.uf2"
+PLACEHOLDER_UF2 = TRANSPORTER_DIR / "fm1_transporter-a632d92-fm1bsr2-placeholder.uf2"
 PLACEHOLDER_PATTERN = TRANSPORTER_DIR / "placeholder_loader.pattern"
 DEFAULT_UF2 = TRANSPORTER_DIR / "fm1_transporter.uf2"
-PLACEHOLDER_UF2_SHA256 = "d52f358ee4146a3fb3b44d65cca3bdb7269492d2305d433c8d8d7ea8a1189f56"
+PLACEHOLDER_UF2_SHA256 = "e2bbf9b06775dc7675731071a492b03b07192928bcea61ee85ae52dfa2e44f77"
 PLACEHOLDER_PATTERN_SHA256 = "25f62babdb1c62753f7e293338c8ee1b6f323aec9805644b794e6581e7c5bc29"
 WL82_LOADER_SHA256 = "d41da6126760c9d66660bcc0cac8d27d221806c5e369a8036921efe68dca5376"
-TRANSPORTER_UF2_SHA256 = "de830b8eb91eef9b1ec903ae538fb10ae5ac5415c345b619a651a7f0adb46368"
-TRANSPORTER_FW_TAG = "fm1bsr-v16-1"
+TRANSPORTER_UF2_SHA256 = "dd6a58d3913e1f42234bfc5b033e4f6dc6f7eadf87f372efb45526876459b0fe"
+TRANSPORTER_FW_TAG = "fm1bsr-2"
+# FM1_BSR: per-sector CRC32 of the stock boot heads; the fm1bsr-2 board firmware writes
+# a head sector (`whead`) only if it has one of these CRCs for its address.
+STOCK_HEAD_CRC = {
+    "v15": (0x0F786DBA, 0xAD33C114, 0xAA160F5E, 0x82E6A86B),
+    "v16": (0xBD2B68C1, 0x6A58F2BE, 0x46272421, 0xC56B1292),
+}
 assert WL82_LOADER_SHA256 == fu.WL82_LOADER_SHA256
 BOOTSEL_WAIT = 15.0
 REBOOT_WAIT = 20.0
@@ -272,7 +278,7 @@ class Transporter:
         try:
             kv = dict(x.split("=", 1) for x in reply.split()[1:] if "=" in x)
             return {"wmin": int(kv["wmin"], 16), "wend": int(kv["wend"], 16),
-                    "tag": kv.get("tag", "")}
+                    "tag": kv.get("tag", ""), "head": kv.get("head") == "stock"}
         except (KeyError, ValueError):
             raise TransporterError("limits: cannot parse %r" % reply)
 
@@ -286,6 +292,20 @@ class Transporter:
                                  "0x%X..0x%X are ever written" % (addr, len(sec), APP_START,
                                                                   end - 1))
         self.send("wsec %#x %08X" % (addr, crc32(sec)), sec)
+        reply = self._readline(20)
+        log.debug("< %s", reply)
+        return reply
+
+    def write_head_sector(self, addr: int, sec: bytes) -> str:
+        """FM1_BSR whead: one boot-head sector, and only a stock V15/V16 head sector (the
+        fm1bsr-2 board firmware checks the same CRC table)."""
+        if len(sec) != SECTOR or addr % SECTOR or addr >= HEAD_END:
+            raise fu.SafetyError("refusing to write head 0x%X+0x%X" % (addr, len(sec)))
+        c = crc32(sec)
+        if c not in (STOCK_HEAD_CRC["v15"][addr // SECTOR], STOCK_HEAD_CRC["v16"][addr // SECTOR]):
+            raise fu.SafetyError("head sector 0x%X is not a stock V15/V16 head sector; refusing"
+                                 % addr)
+        self.send("whead %#x %08X" % (addr, c), sec)
         reply = self._readline(20)
         log.debug("< %s", reply)
         return reply
@@ -327,7 +347,8 @@ class MockTransporter:
     port = "mock://fm1-transporter"
 
     def __init__(self, flash=None, chip_key=fu.EXPECTED_CHIP_KEY, flash_id=fu.EXPECTED_FLASH_ID,
-                 present=True, uboot=True, flaky_read=None, wsec_errors=None, v16_fw=True):
+                 present=True, uboot=True, flaky_read=None, wsec_errors=None, v16_fw=True,
+                 head_fw=True):
         if flash is None:
             flash = fu.synthetic_flash()
         if len(flash) != FLASH_SIZE:
@@ -339,6 +360,7 @@ class MockTransporter:
         self.wsec_errors = dict(wsec_errors or {})
         self.v16_fw = v16_fw        # False: the original V15-only firmware
         self.write_end = TRANSPORTER_WRITE_END if v16_fw else APP_END
+        self.head_fw = v16_fw and head_fw   # False: fm1bsr-v16-1 (no `whead`)
         self.timeout = 1.0
         self.reads = 0
         self.writes = []            # addresses programmed by wsec
@@ -406,7 +428,7 @@ class MockTransporter:
                 self._emit("PONG")
             elif line == "rekey":
                 self._emit("OK rekey")
-            elif line.startswith("wsec "):
+            elif line.startswith("wsec ") or line.startswith("whead "):
                 self._binary = (line, SECTOR)
             else:
                 self._request(line, b"")
@@ -425,8 +447,11 @@ class MockTransporter:
         if cmd == "status":
             self._emit("OK uboot=%d v15=0 loader=1 loader_running=0" % int(self.uboot))
         elif cmd == "limits" and self.v16_fw:
-            self._emit("OK wmin=%X wend=%X tag=%s" % (APP_START, self.write_end,
-                                                      TRANSPORTER_FW_TAG))
+            if self.head_fw:
+                self._emit("OK wmin=%X wend=%X tag=%s head=stock"
+                           % (APP_START, self.write_end, TRANSPORTER_FW_TAG))
+            else:
+                self._emit("OK wmin=%X wend=%X tag=fm1bsr-v16-1" % (APP_START, self.write_end))
         elif not self.uboot:
             self._emit("ERR no-uboot")
         elif cmd == "info":
@@ -435,6 +460,8 @@ class MockTransporter:
             self._read(int(argv[1], 0), int(argv[2], 0))
         elif cmd == "wsec" and len(argv) == 3:
             self._wsec(int(argv[1], 0), int(argv[2], 16), payload)
+        elif cmd == "whead" and len(argv) == 3 and self.head_fw:
+            self._whead(int(argv[1], 0), int(argv[2], 16), payload)
         else:
             self._emit("ERR unknown")
 
@@ -463,6 +490,26 @@ class MockTransporter:
             self._emit(self.wsec_errors[addr])
             return
         for i, b in enumerate(sec):                              # program
+            self.flash[addr + i] &= b
+        self.writes.append(addr)
+        self._emit("OK")
+
+    def _whead(self, addr, crc, sec):
+        got = crc32(sec)
+        if got != crc:
+            self._emit("ERR crc %08X" % got)
+            return
+        if addr >= HEAD_END or addr % SECTOR:
+            self._emit("ERR range")
+            return
+        if got not in (STOCK_HEAD_CRC["v15"][addr // SECTOR], STOCK_HEAD_CRC["v16"][addr // SECTOR]):
+            self._emit("ERR not-stock-head")
+            return
+        self.flash[addr:addr + SECTOR] = b"\xff" * SECTOR
+        if addr in self.wsec_errors:
+            self._emit(self.wsec_errors[addr])
+            return
+        for i, b in enumerate(sec):
             self.flash[addr + i] &= b
         self.writes.append(addr)
         self._emit("OK")
@@ -800,8 +847,11 @@ def report_board_firmware(t: Transporter):
     except fu.UnbrickError as e:
         log.info("Board firmware: unknown (%s)", e)
         return None
-    if lim and lim["wend"] >= V16_APP_END:
-        log.info("Board firmware: V16-capable (%s)", lim["tag"] or "no tag")
+    if lim and lim["wend"] >= V16_APP_END and lim.get("head"):
+        log.info("Board firmware: V16- and boot-head-capable (%s)", lim["tag"] or "no tag")
+    elif lim and lim["wend"] >= V16_APP_END:
+        log.info("Board firmware: V16-capable (%s), cannot restore a boot head",
+                 lim["tag"] or "no tag")
     else:
         log.info("Board firmware: original, writes V15 only")
     return lim
@@ -1331,6 +1381,14 @@ Done: the application area is written and verified. Now:
   3. Switch the FM-1 on. The stock firmware shows a live screen.
 """
 
+HEAD_DANGER_TEXT = """
+!!! The boot head write could not be completed or verified. !!!
+  * Do NOT switch the FM-1 off and do NOT unplug the Transporter: it stays in UBOOT.
+  * Run the same step again: it writes the stock V15 head again (the Transporter reaches
+    the chip's ROM boot mode without the head, so the unit stays reachable).
+  * Your reference dump: %s
+"""
+
 DANGER_TEXT = """
 !!! The write could not be completed or verified. !!!
   * Do NOT switch the FM-1 off and do NOT unplug the Transporter: it stays in UBOOT.
@@ -1349,8 +1407,9 @@ def unit_head_kind(ref) -> str:
 
 
 class Plan:
-    def __init__(self, pkg, ref, ref_path):
+    def __init__(self, pkg, ref, ref_path, restore_head=False):
         self.pkg, self.ref, self.ref_path = pkg, ref, ref_path
+        self.restore_head = restore_head
         if len(ref) != FLASH_SIZE:
             raise fu.UnbrickError("--ref must be a full 0x%X-byte dump (%s is 0x%X)"
                                   % (FLASH_SIZE, ref_path, len(ref)))
@@ -1397,6 +1456,19 @@ class Plan:
                      if self.img[x:x + SECTOR] != ref[x:x + SECTOR]]
         self.head_diff = [x for x in self.diff if x < HEAD_END]
         self.write = [x for x in self.diff if APP_START <= x < self.end]
+        # FM1_BSR: --restore-head puts the stock V15 head back over a foreign one (for
+        # example m-bootloader), with the verified official V15 only.
+        self.head_write = []
+        if restore_head:
+            if self.is_image or pkg.kind != "official-v15" or \
+                    fu.sha256(pkg.flash[:HEAD_END]) != fu.V15_HEAD_SHA256:
+                raise fu.SafetyError("--restore-head needs the verified official V15 package "
+                                     "(its head is the stock V15 head); refusing")
+            if self.unit_head == "v16":
+                raise fu.SafetyError("this FM-1 has the stock V16 boot head; write the official "
+                                     "V16 instead of restoring the head")
+            if self.unit_head == "other":
+                self.head_write = sorted(self.head_diff, reverse=True)   # sector 0 last
         self.data_diff = []
         if self.is_image:
             self.data_diff = [x for x in range(APP_END, FLASH_SIZE, SECTOR)
@@ -1438,7 +1510,13 @@ class Plan:
                          len(self.overwritten_data),
                          "" if len(self.overwritten_data) == 1 else "s",
                          hexlist(self.overwritten_data))
-        if self.head_diff:
+        if self.head_write:
+            log.info("BOOT HEAD: the stock V15 head is written over this unit's head in "
+                     "sectors %s (after the application sectors, sector 0x0 last).",
+                     hexlist(sorted(self.head_write)))
+        elif self.restore_head:
+            log.info("Boot head: already the stock V15 head; nothing to restore.")
+        elif self.head_diff:
             log.warning("NOTE: the %s's head differs from the device's in sectors %s. The "
                         "head 0x0000..0x3FFF is NEVER written; only the application sectors are.",
                         self.what.lower(), hexlist(self.head_diff))
@@ -1507,11 +1585,22 @@ def restore_session(t: Transporter, plan: Plan, args, write: bool, confirm=None)
                 % ("" if not lim else "; it reports wend=0x%X" % lim["wend"]))
         log.info("Transporter firmware %s can write 0x%X..0x%X: OK", lim["tag"] or "(no tag)",
                  lim["wmin"], lim["wend"] - 1)
+    if plan.head_write:
+        lim = t.limits()
+        if not lim or not lim.get("head"):
+            raise fu.SafetyError(
+                "the board runs Transporter firmware that cannot write the boot head%s. Click "
+                "'Prepare' and then 'Flash board' again with this version of the app, then "
+                "reconnect; nothing was written."
+                % ("" if not lim else " (%s)" % (lim["tag"] or "no tag")))
+        log.info("Transporter firmware %s can write the stock boot head: OK", lim["tag"])
     if not write:
-        log.info("DRY RUN: nothing written (add --write to write %d sector%s)",
-                 len(plan.write), "" if len(plan.write) == 1 else "s")
+        n = len(plan.write) + len(plan.head_write)
+        log.info("DRY RUN: nothing written (add --write to write %d sector%s%s)", n,
+                 "" if n == 1 else "s",
+                 ", %d of them in the boot head" % len(plan.head_write) if plan.head_write else "")
         return EXIT_OK
-    if not plan.write:
+    if not plan.write and not plan.head_write:
         log.info("Nothing to write: the application area already holds this %s.",
                  plan.what.lower())
         log.info(DONE_TEXT)
@@ -1523,15 +1612,23 @@ def restore_session(t: Transporter, plan: Plan, args, write: bool, confirm=None)
         "  port      %s%s" % (t.port, "  [MOCK]" if t.mock else ""),
         "  %-9s %s" % (plan.what.lower(), plan.pkg.path.name),
         "  identity  %s = %s" % (plan.pkg.identity or "(none)", plan.pkg.description),
-        "  sectors   %d of 4 KiB in 0x%X..0x%X (head 0x0000-0x3FFF never written)"
-        % (len(plan.write), APP_START, plan.end - 1),
+        "  sectors   %d of 4 KiB in 0x%X..0x%X%s"
+        % (len(plan.write), APP_START, plan.end - 1,
+           "" if plan.head_write else " (head 0x0000-0x3FFF never written)"),
+    ] + ([
+        "  BOOT HEAD %d sectors %s: the stock V15 head replaces this unit's"
+        % (len(plan.head_write), hexlist(sorted(plan.head_write))),
+    ] if plan.head_write else []) + [
         "  --ref     %s" % plan.ref_path,
         "",
     ], "WRITE")
 
-    expect = now[:HEAD_END] + plan.img[HEAD_END:plan.end] + now[plan.end:]
-    log.info("Writing %d sectors. Do not switch anything off now.", len(plan.write))
-    prog = fu.Progress("Writing", len(plan.write))
+    head = plan.img[:HEAD_END] if plan.head_write else now[:HEAD_END]
+    expect = head + plan.img[HEAD_END:plan.end] + now[plan.end:]
+    danger = HEAD_DANGER_TEXT if plan.head_write else DANGER_TEXT
+    log.info("Writing %d sectors. Do not switch anything off now.",
+             len(plan.write) + len(plan.head_write))
+    prog = fu.Progress("Writing", len(plan.write) + len(plan.head_write))
     try:
         for x in plan.write:
             reply = t.write_sector(x, plan.img[x:x + SECTOR], plan.end)
@@ -1542,24 +1639,35 @@ def restore_session(t: Transporter, plan: Plan, args, write: bool, confirm=None)
                 log.error(DANGER_TEXT % plan.ref_path)
                 return EXIT_DANGER
             prog.update(1)
+        for x in plan.head_write:
+            reply = t.write_head_sector(x, plan.img[x:x + SECTOR])
+            log.info("boot head sector 0x%05X: %s", x, reply or "no reply")
+            if reply != "OK":
+                prog.close()
+                log.error(HEAD_DANGER_TEXT % plan.ref_path)
+                return EXIT_DANGER
+            prog.update(1)
         prog.close()
-        log.info("%d sectors written", len(plan.write))
+        log.info("%d sectors written%s", len(plan.write) + len(plan.head_write),
+                 " (%d in the boot head)" % len(plan.head_write) if plan.head_write else "")
         log.info("Final full read ...")
         final = t.read_flash(0, FLASH_SIZE, "Final read")
     except KeyboardInterrupt:
         log.error("Interrupted during the write.")
-        log.error(DANGER_TEXT % plan.ref_path)
+        log.error(danger % plan.ref_path)
         return EXIT_DANGER
     except Exception as e:
         log.error("Write failed: %s", e)
-        log.error(DANGER_TEXT % plan.ref_path)
+        log.error(danger % plan.ref_path)
         return EXIT_DANGER
     if final != expect:
         bad = [x for x in range(0, FLASH_SIZE, SECTOR) if final[x:x + SECTOR] != expect[x:x + SECTOR]]
         log.error("Final read DIFFERS from the expected image in sectors %s", hexlist(bad))
-        log.error(DANGER_TEXT % plan.ref_path)
+        log.error(danger % plan.ref_path)
         return EXIT_DANGER
     log.info("Final full read EQUALS the expected image (sha256 %s)", fu.sha256(final))
+    if plan.head_write:
+        log.info("Boot head is now the stock V15 head (sha256 %s...).", fu.V15_HEAD_SHA256[:16])
     log.info(DONE_TEXT)
     return EXIT_OK
 
@@ -1823,7 +1931,7 @@ def cmd_restore(args, transporter=None):
         ref = ref_path.read_bytes()
     except OSError as e:
         raise fu.UnbrickError("cannot read --ref %s: %s" % (ref_path, e))
-    plan = Plan(pkg, ref, ref_path)
+    plan = Plan(pkg, ref, ref_path, getattr(args, "restore_head", False))
     plan.report()
 
     def run(t):
@@ -2472,6 +2580,10 @@ def build_parser():
     p.add_argument("--verify-v16", action="store_true",
                    help="refuse anything but the verified official V16 (only for a unit with "
                         "the stock V16 boot head; with --verify-v15: either)")
+    p.add_argument("--restore-head", action="store_true",
+                   help="FM1_BSR: also put the stock V15 boot head 0x0000..0x3FFF back over a "
+                        "foreign one (e.g. m-bootloader); verified official V15 only, needs the "
+                        "fm1bsr-2 board firmware")
     p = sp("recover", "info + dump + analyse + restore plan + confirmation + write + verify")
     p.add_argument("package", nargs="?",
                    help="the .fwsc (default: the official V15 found next to you / the script)")
